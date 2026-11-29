@@ -297,6 +297,7 @@ export interface AdvancedConfig { maxElements: number; detail: number; maxDispla
 export interface HalftoneLayer {
   id: string; name: string; visible: boolean; locked: boolean; solo: boolean; group: string;
   opacity: number; blend: HTBlend; seed: number;
+  pointerEffect: { style: 'none' | 'repel' | 'attract' | 'swirl' | 'ripple' | 'grow' | 'shrink' | 'spotlight' | 'scatter' | 'trailfx'; radius: number; strength: number };
   pattern: PatternConfig; shape: ShapeConfig; mapping: MappingConfig;
   fields: FieldConfig[]; color: ColorConfig; modulation: ModConfig[]; animation: AnimConfig; advanced: AdvancedConfig;
 }
@@ -305,6 +306,8 @@ export interface HalftoneDoc {
   layers: HalftoneLayer[];
   selected: string;
   paper: { enabled: boolean; color: string };
+  /** Optional mesh layer in the enclosing gradient project, sampled for dot colours. */
+  sourceLayerId?: string;
   seed: number;
   /** seconds, used by animation / time-based modulation when evaluating a still frame */
   time: number;

@@ -2,7 +2,7 @@ import { resolveAnimation } from './animation';
 import { createFieldEvaluator, evalModulation, newFieldResult, newModResult, type FieldEvaluator } from './fields';
 import { buildRampLut, clamp, DEG, evalCurve, fbm, fract, hash1, hexToRgb, isIdentityCurve, lerp, luminance, rotateHue, smoothstep, TAU } from './math';
 import { generatePoints, PATTERN_INFO } from './patterns';
-import { createSampler, rasterVersion, type Sampler } from './sources';
+import { createSampler, rasterVersion, type Sampler, type SourceRaster } from './sources';
 import type { HalftoneDoc, HalftoneLayer, HTBlend, InkConfig, PatternConfig, Route, ShapeType, ToneConfig } from './types';
 
 /* ═══════════ Generator ═══════════
@@ -51,7 +51,8 @@ export interface LayerGeometry {
   warnings: string[];
 }
 
-export interface GenerateOptions { W: number; H: number; time: number; pointer: { x: number; y: number }; draft?: boolean }
+export interface TrailPathPoint { x: number; y: number; age: number }
+export interface GenerateOptions { W: number; H: number; time: number; pointer: { x: number; y: number }; draft?: boolean; sourceRaster?: SourceRaster; sourceKey?: string; trailPath?: TrailPathPoint[]; trailKey?: number }
 
 /* ───────────── tone mapping ───────────── */
 
@@ -118,7 +119,7 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
   const budget = Math.max(500, Math.floor(adv.maxElements * (opts.draft ? 0.4 : 1)));
 
   const fieldEval: FieldEvaluator = createFieldEvaluator(layer.fields, W, H, time);
-  const layerSampler = createSampler(layer.mapping.source, W, H, { scrollX: extras.scrollX, scrollY: extras.scrollY });
+  const layerSampler = createSampler(layer.mapping.source, W, H, { scrollX: extras.scrollX, scrollY: extras.scrollY, raster: opts.sourceRaster });
   const maskCfg = layer.mapping.mask;
   const routes = layer.mapping.routes.filter(r => r.enabled);
   const maskNeeded = maskCfg.enabled || sizeCfg.mode === 'mask' || routes.some(r => r.source === 'mask');
@@ -133,6 +134,7 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
   const implicitDeform = !shape.deform.some(d => d.enabled);
   const dynDensity = layer.fields.some(f => f.enabled && f.targets.density) || mods.some(m => m.target === 'density') || routes.some(r => r.target === 'density' || r.target === 'visibility');
   const pointerX = (opts.pointer.x / 100) * W, pointerY = (opts.pointer.y / 100) * H;
+  const pointerEffect = layer.pointerEffect;
   const sizeAng = sizeCfg.angle * DEG, sca = Math.cos(sizeAng), ssa = Math.sin(sizeAng), sLen = Math.abs(W * sca) + Math.abs(H * ssa) || 1;
   const edgeOn = sizeCfg.edgeSensitivity > 0 || sizeCfg.mode === 'contrast';
   const unitIsCell = sizeCfg.unit === 'cell';
@@ -207,7 +209,7 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
     const shapes: ShapeType[] = [ink.shapeType || shape.type, ...shape.variationShapes.slice(0, 6)];
     const altCount = shapes.length - 1;
     const inkRgb = hexToRgb(ink.color);
-    const needColor = ink.colorFrom !== 'ink' || extras.hue !== 0
+    const needColor = !!opts.sourceRaster || ink.colorFrom !== 'ink' || extras.hue !== 0
       || layer.fields.some(f => f.enabled && f.targets.color) || mods.some(m => m.target === 'color') || routes.some(r => r.target === 'color');
     const rgb = needColor ? new Uint8Array(n * 3) : null;
     const baseKeep = layer.pattern.density * ink.density;
@@ -238,6 +240,52 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
         for (const r of moveRoutes) {
           const a = r.angle * DEG, mag = (routeValue(r, x0, y0) - 0.5) * 2 * r.amount * pitch * 2;
           dx += Math.cos(a) * mag; dy += Math.sin(a) * mag;
+        }
+      }
+      const pointerDist = Math.hypot(x0 - pointerX, y0 - pointerY);
+      let trailTangentX = 0, trailTangentY = 0;
+      let pointerInfluence = pointerEffect.style !== 'none' && pointerEffect.style !== 'trailfx' ? Math.max(0, 1 - pointerDist / pointerEffect.radius) ** 2 : 0;
+      if (pointerEffect.style === 'trailfx' && opts.trailPath?.length) {
+        const path = opts.trailPath;
+        let best = 0;
+        for (let j = 0; j < Math.max(1, path.length - 1); j++) {
+          const a = path[j], b = path[Math.min(j + 1, path.length - 1)];
+          const sx = b.x - a.x, sy = b.y - a.y, lenSq = sx * sx + sy * sy;
+          const t = lenSq > 0 ? clamp(((x0 - a.x) * sx + (y0 - a.y) * sy) / lenSq) : 0;
+          const nearX = a.x + sx * t, nearY = a.y + sy * t;
+          const distance = Math.hypot(x0 - nearX, y0 - nearY);
+          const age = a.age + (b.age - a.age) * t;
+          const influence = Math.max(0, 1 - distance / pointerEffect.radius) ** 2 * Math.max(0, 1 - age / 1.6);
+          if (influence > best) {
+            best = influence;
+            const len = Math.hypot(sx, sy);
+            trailTangentX = len > 0 ? sx / len : 0;
+            trailTangentY = len > 0 ? sy / len : 0;
+          }
+        }
+        pointerInfluence = best;
+      }
+      if (pointerInfluence > 0) {
+        const strength = pointerEffect.strength * pointerInfluence;
+        if (pointerEffect.style === 'trailfx') {
+          dx += trailTangentX * strength * pointerEffect.radius * 0.65;
+          dy += trailTangentY * strength * pointerEffect.radius * 0.65;
+        } else if (pointerEffect.style === 'repel' || pointerEffect.style === 'attract') {
+          const direction = pointerEffect.style === 'repel' ? 1 : -1;
+          const distance = Math.max(1, pointerDist);
+          dx += ((x0 - pointerX) / distance) * strength * pointerEffect.radius * 0.35 * direction;
+          dy += ((y0 - pointerY) / distance) * strength * pointerEffect.radius * 0.35 * direction;
+        } else if (pointerEffect.style === 'swirl') {
+          const angle = strength * 1.4, c = Math.cos(angle), s = Math.sin(angle), px = x0 - pointerX, py = y0 - pointerY;
+          dx += px * c - py * s - px;
+          dy += px * s + py * c - py;
+        } else if (pointerEffect.style === 'ripple') {
+          const wave = Math.sin(pointerDist / Math.max(8, pointerEffect.radius * 0.12)) * strength * 10;
+          dx += (x0 - pointerX) / Math.max(1, pointerDist) * wave;
+          dy += (y0 - pointerY) / Math.max(1, pointerDist) * wave;
+        } else if (pointerEffect.style === 'scatter') {
+          dx += (h2 - 0.5) * 2 * strength * pointerEffect.radius * 0.22;
+          dy += (h3 - 0.5) * 2 * strength * pointerEffect.radius * 0.22;
         }
       }
       const lim = maxDisp * pitch, dm = Math.hypot(dx, dy);
@@ -317,6 +365,9 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
       const unit = unitIsCell ? pitch : 1;
       const maxD = sizeCfg.max * unit * sizeMulTotal, minD = sizeCfg.min * unit * sizeMulTotal;
       let d = minD + (maxD - minD) * (sizeCfg.areaPreserving ? Math.sqrt(st) : st);
+      if (pointerEffect.style === 'grow') d *= 1 + pointerInfluence * pointerEffect.strength * 1.8;
+      if (pointerEffect.style === 'shrink') d *= 1 - pointerInfluence * pointerEffect.strength * 0.9;
+      if (pointerEffect.style === 'trailfx') d *= 1 + pointerInfluence * pointerEffect.strength * 1.8;
       if (sizeCfg.growth) d *= Math.max(0, 1 + sizeCfg.growth * clamp(Math.hypot(x - ox0, y - oy0) / originR));
       if (sizeCfg.variation > 0) d *= 1 + (h3 * 2 - 1) * sizeCfg.variation;
       if (layer.pattern.sizeJitter > 0) d *= 1 + (h2 * 2 - 1) * layer.pattern.sizeJitter;
@@ -356,7 +407,7 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
       // colour
       let cr = inkRgb[0], cg = inkRgb[1], cb = inkRgb[2];
       if (rgb) {
-        if (ink.colorFrom === 'source') { cr = rr; cg = gg; cb = bb; }
+        if (opts.sourceRaster || ink.colorFrom === 'source') { cr = rr; cg = gg; cb = bb; }
         else if (ink.colorFrom === 'gradient') { const gi = Math.min(255, Math.round(t * 255)) * 3; cr = gradLut[gi]; cg = gradLut[gi + 1]; cb = gradLut[gi + 2]; }
         else if (ink.colorFrom === 'palette' && palette.length) { const c = palette[Math.min(palette.length - 1, Math.floor(clamp(t, 0, 0.9999) * palette.length))]; cr = c[0]; cg = c[1]; cb = c[2]; }
         if (fr.colorMix > 0) { const m = fr.colorMix; cr = lerp(cr, fr.cr, m); cg = lerp(cg, fr.cg, m); cb = lerp(cb, fr.cb, m); }
@@ -364,7 +415,8 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
         if (hue) { const rc = rotateHue([cr, cg, cb], hue); cr = rc[0]; cg = rc[1]; cb = rc[2]; }
       }
 
-      const op = vis * clamp(1 + fr.opacity) * clamp(1 + mr.opacity) * routeOpacity;
+      const pointerOpacity = pointerEffect.style === 'spotlight' ? 1 - pointerEffect.strength * (1 - pointerInfluence) : 1;
+      const op = vis * clamp(1 + fr.opacity) * clamp(1 + mr.opacity) * routeOpacity * pointerOpacity;
       if (op < 0.01) continue;
 
       el.x[k] = x; el.y[k] = y; el.size[k] = d; el.rot[k] = rot; el.opacity[k] = clamp(op); el.morph[k] = morph;
@@ -395,11 +447,12 @@ export function isTimeDependent(layer: HalftoneLayer): boolean {
   return (layer.animation.enabled && layer.animation.tracks.some(t => t.enabled)) || layer.modulation.some(m => m.enabled && m.speed !== 0) || layer.fields.some(f => f.enabled && f.speed !== 0)
     || layer.mapping.routes.some(r => r.enabled && r.source === 'time');
 }
-const usesPointer = (layer: HalftoneLayer) => layer.mapping.routes.some(r => r.enabled && r.source === 'pointer');
+const usesPointer = (layer: HalftoneLayer) => layer.pointerEffect.style !== 'none' || layer.mapping.routes.some(r => r.enabled && r.source === 'pointer');
 
 function layerKey(layer: HalftoneLayer, doc: HalftoneDoc, o: GenerateOptions): string {
   const json = JSON.stringify(layer, (k, v) => (STRIP.has(k) && typeof v !== 'object' ? undefined : k === 'imageData' ? (typeof v === 'string' ? v.length : 0) : v));
-  return `${json}|${doc.seed}|${o.W}x${o.H}|${isTimeDependent(layer) ? o.time.toFixed(3) : 0}|${usesPointer(layer) ? `${o.pointer.x.toFixed(1)},${o.pointer.y.toFixed(1)}` : ''}|${o.draft ? 1 : 0}|${rasterVersion()}`;
+  const trailKey = layer.pointerEffect.style === 'trailfx' ? o.trailKey ?? 0 : '';
+  return `${json}|${doc.seed}|${o.W}x${o.H}|${isTimeDependent(layer) ? o.time.toFixed(3) : 0}|${usesPointer(layer) ? `${o.pointer.x.toFixed(1)},${o.pointer.y.toFixed(1)}` : ''}|${trailKey}|${o.sourceKey ?? ''}|${o.draft ? 1 : 0}|${rasterVersion()}`;
 }
 
 /** Layers that should be drawn, honouring solo. */

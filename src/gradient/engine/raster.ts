@@ -8,7 +8,7 @@ import { noiseCanvas } from './noise';
 import { clipLayerMask } from './layerMask';
 import { IDENTITY, type BlendMode, type GradientLayer, type GradientProject } from './model';
 import { projectSvg } from './svg';
-import { renderMeshField } from './meshField';
+import { rasterizeMeshLayer, renderMeshField } from './meshField';
 import { drawHalftoneIntoContext, usesHalftone } from '../halftone/bridge';
 
 /* ═══════════ PNG / canvas renderer ═══════════
@@ -34,7 +34,9 @@ function fillLayer(ctx: CanvasRenderingContext2D, layer: GradientLayer, project:
   ctx.beginPath(); ctx.rect(-bx, -by, w + 2 * bx, h + 2 * by); ctx.clip();
   if (layer.mask.enabled) clipLayerMask(ctx, layer.mask, project.canvas);
   if (usesHalftone(layer)) {
-    drawHalftoneIntoContext(ctx, layer.halftone!, project.canvas, scale);
+    const source = layer.halftone!.sourceLayerId && project.layers.find(candidate => candidate.id === layer.halftone!.sourceLayerId && candidate.type === 'mesh' && !candidate.text);
+    const raster = source ? rasterizeMeshLayer(source, w, h) : undefined;
+    drawHalftoneIntoContext(ctx, layer.halftone!, project.canvas, scale, raster, raster?.key);
     ctx.restore();
     return true;
   }

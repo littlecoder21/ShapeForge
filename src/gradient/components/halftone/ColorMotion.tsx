@@ -123,6 +123,26 @@ export function ColorSection({ ht, adv }: { ht: HT; adv: boolean }) {
   </div>;
 }
 
+export function InteractionSection({ ht }: { ht: HT }) {
+  const { sub, editSub } = ht, effect = sub.pointerEffect;
+  const set = (p: Partial<typeof effect>) => editSub(s => ({ ...s, pointerEffect: { ...s.pointerEffect, ...p } }), 'ht:pointer-effect');
+  return <div className="ht-sec" data-testid="ht-interaction">
+    <Group title="Pointer interaction" hint={effect.style === 'none' ? 'off' : effect.style}>
+      <Pick label="Effect style" value={effect.style} options={[
+        { id: 'none', label: 'Off' }, { id: 'repel', label: 'Repel dots' }, { id: 'attract', label: 'Attract dots' },
+        { id: 'swirl', label: 'Swirl' }, { id: 'ripple', label: 'Ripple' }, { id: 'trailfx', label: 'TrailFX flow' }, { id: 'grow', label: 'Grow dots' },
+        { id: 'shrink', label: 'Shrink dots' }, { id: 'spotlight', label: 'Spotlight' }, { id: 'scatter', label: 'Scatter' },
+      ]} onChange={style => set({ style })} />
+      {effect.style !== 'none' && <>
+        <Num label="Interaction radius" value={effect.radius} min={16} max={1200} step={1} unit="px" def={140} onChange={radius => set({ radius })} />
+        <Num label="Strength" value={effect.strength} min={0} max={1} step={0.01} def={0.7} onChange={strength => set({ strength })} />
+        {effect.style === 'trailfx' && <Note>{ht.project.shader?.trailFx?.enabled ? 'Dots flow and grow along the active TrailFX pointer path.' : 'Enable TrailFX in the project Interactive panel to drive this effect.'}</Note>}
+        <Note>Move a mouse, pen, or touch pointer over the artwork. The live preview responds; saved exports use the pointer position shown in Motion.</Note>
+      </>}
+    </Group>
+  </div>;
+}
+
 /* ═══════════ Motion section ═══════════ */
 
 function TrackCard({ t, mode, onChange, onRemove }: { t: AnimTrack; mode: AnimConfig['mode']; onChange: (p: Partial<AnimTrack>) => void; onRemove: () => void }) {

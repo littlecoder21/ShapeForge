@@ -6,12 +6,12 @@ import { defaultDoc, normalizeDoc } from '../../halftone/defaults';
 import { docFromPreset, fromLegacyConfig, LEGACY_PAPER, presetById } from '../../halftone/presets';
 import { visualConfig } from '../../engine/visualBuilders';
 import { Empty, useStudio } from '../ui';
-import { ColorSection, MotionSection } from './ColorMotion';
+import { ColorSection, InteractionSection, MotionSection } from './ColorMotion';
 import { AdvancedSection, LayersSection } from './LayersAdvanced';
 import { FieldsSection, MappingSection } from './MappingFields';
 import { PatternSection, ShapeSection } from './PatternShape';
 import { presetThumb, PresetsSection } from './Presets';
-import { Note, useHalftone, usePersisted, type HT } from './kit';
+import { Group, Note, Pick, Tog, useHalftone, usePersisted, type HT } from './kit';
 import './halftone.css';
 
 /* ═══════════ Halftone Studio ═══════════
@@ -19,10 +19,10 @@ import './halftone.css';
  * already does with layers (undo, opacity, blend, effects, transform, masks, export) applies to a halftone too.
  */
 
-type Tab = 'presets' | 'pattern' | 'shape' | 'mapping' | 'fields' | 'color' | 'layers' | 'motion' | 'advanced';
+type Tab = 'presets' | 'pattern' | 'shape' | 'mapping' | 'fields' | 'color' | 'layers' | 'motion' | 'interact' | 'advanced';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'presets', label: 'Presets' }, { id: 'pattern', label: 'Pattern' }, { id: 'shape', label: 'Shape' }, { id: 'mapping', label: 'Mapping' }, { id: 'fields', label: 'Fields' },
-  { id: 'color', label: 'Color' }, { id: 'layers', label: 'Layers' }, { id: 'motion', label: 'Motion' }, { id: 'advanced', label: 'Advanced' },
+  { id: 'color', label: 'Color' }, { id: 'layers', label: 'Layers' }, { id: 'motion', label: 'Motion' }, { id: 'interact', label: 'Interact' }, { id: 'advanced', label: 'Advanced' },
 ];
 const QUICK = ['classic-black', 'cmyk-poster', 'white-on-black', 'stochastic-stipple', 'cmyk-mandala', 'riso-duotone'];
 
@@ -62,8 +62,23 @@ function Launcher() {
 function Studio({ ht }: { ht: HT }) {
   const [mode, setMode] = usePersisted<'basic' | 'advanced'>('shapeforge.halftone.mode', 'basic');
   const [tab, setTab] = useState<Tab>('pattern');
+  const { store } = useStudio();
   const adv = mode === 'advanced';
-  const { doc, sub, editDoc } = ht;
+  const { doc, sub, editDoc, project } = ht;
+  const meshLayers = project.layers.filter(l => l.id !== ht.layerId && l.type === 'mesh' && !l.text && l.mesh.points.length > 0);
+  const backdrop = meshLayers.find(l => l.id === doc.sourceLayerId);
+  const putBackdropBehind = () => {
+    if (!backdrop) return;
+    const layerId = ht.layerId, sourceId = backdrop.id;
+    store.update(p => {
+      const sourceIndex = p.layers.findIndex(l => l.id === sourceId), htIndex = p.layers.findIndex(l => l.id === layerId);
+      if (sourceIndex < 0 || htIndex < 0) return p;
+      const layers = [...p.layers], [sourceLayer] = layers.splice(sourceIndex, 1);
+      const newHalftoneIndex = layers.findIndex(l => l.id === layerId);
+      layers.splice(newHalftoneIndex + 1, 0, { ...sourceLayer, visible: true });
+      return { ...p, layers: layers.map(l => l.id === layerId && l.halftone ? { ...l, halftone: { ...l.halftone, paper: { ...l.halftone.paper, enabled: false } } } : l) };
+    });
+  };
   const body = (() => {
     switch (tab) {
       case 'presets': return <PresetsSection ht={ht} />;
@@ -74,6 +89,7 @@ function Studio({ ht }: { ht: HT }) {
       case 'color': return <ColorSection ht={ht} adv={adv} />;
       case 'layers': return <LayersSection ht={ht} />;
       case 'motion': return <MotionSection ht={ht} adv={adv} />;
+      case 'interact': return <InteractionSection ht={ht} />;
       default: return <AdvancedSection ht={ht} />;
     }
   })();
@@ -84,6 +100,17 @@ function Studio({ ht }: { ht: HT }) {
         {[...doc.layers].reverse().map(l => <option key={l.id} value={l.id}>{l.name}{l.locked ? ' 🔒' : ''}{!l.visible ? ' (hidden)' : ''}</option>)}
       </select>}
     </div>
+    <Group title="Layer collaboration">
+      <Pick label="Use mesh layer colours on dots" value={doc.sourceLayerId ?? ''} options={[
+        { id: '', label: 'Halftone source / ink colours' },
+        ...meshLayers.map(l => ({ id: l.id, label: l.name })),
+      ]} onChange={sourceLayerId => editDoc(d => ({ ...d, sourceLayerId: sourceLayerId || undefined }))} />
+      {meshLayers.length === 0 && <Note>Add a mesh layer with colour points to sample it here.</Note>}
+      {doc.sourceLayerId && !backdrop && <Note tone="warn">The linked mesh layer is missing. Choose another source or clear this link.</Note>}
+      {backdrop && <button type="button" className="btn small" onClick={putBackdropBehind}>Use “{backdrop.name}” as transparent backdrop</button>}
+      <Tog label="Transparent background" checked={!doc.paper.enabled} onChange={transparent => editDoc(d => ({ ...d, paper: { ...d.paper, enabled: !transparent } }))} />
+      <Note>Transparent paper reveals layers underneath. The mesh selection also samples that layer’s colours for the halftone dots.</Note>
+    </Group>
     <div className="ht-tabs" role="tablist" aria-label="Halftone sections">
       {TABS.map(t => <button key={t.id} type="button" role="tab" id={`ht-tab-${t.id}`} aria-selected={tab === t.id} aria-controls="ht-body" className={`ht-tab ${tab === t.id ? 'active' : ''}`} onClick={() => setTab(t.id)} data-testid={`ht-tab-${t.id}`}>{t.label}</button>)}
     </div>

@@ -1,10 +1,12 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Pipette } from 'lucide-react';
 import { hexToRgb, parseColor, rgbToHex } from '../engine/color';
 import { projectSvg } from '../engine/svg';
-import type { StudioStore } from '../engine/store';
 import { DirectionAwareRange } from '../../shared/controls';
+import { useStudio } from './studioContext';
+
+export { StudioCtx, useStudio } from './studioContext';
 
 declare global {
   interface Window {
@@ -13,10 +15,6 @@ declare global {
 }
 
 /* Small shared building blocks for Gradient Studio panels. */
-
-export interface StudioCtxValue { store: StudioStore; announce: (m: string) => void }
-export const StudioCtx = createContext<StudioCtxValue>(null as unknown as StudioCtxValue);
-export const useStudio = () => useContext(StudioCtx);
 
 const CHECKER = 'repeating-conic-gradient(#3a414a 0% 25%, #2a3037 0% 50%) 50% / 12px 12px';
 

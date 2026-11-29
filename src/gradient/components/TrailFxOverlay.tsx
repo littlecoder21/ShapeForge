@@ -1,11 +1,11 @@
-import { useEffect, useRef, type CSSProperties } from 'react';
+import { useEffect, useRef, type CSSProperties, type MutableRefObject } from 'react';
 import { createTrailFx, type TrailFxRuntime } from '../interactive/trailfx/runtime';
 import { TRAILFX_SOURCES } from '../interactive/trailfx/shaders.generated';
 import type { TrailFxConfig } from '../interactive/trailfx/model';
 
 /** The Trail FX canvas drawn over the gradient layers. It listens to the window (like the original effect) and only reacts to
  *  pointers that are over it; touch input follows the project's "Touch interaction" switch. */
-export default function TrailFxOverlay({ config, touch }: { config: TrailFxConfig; touch: boolean }) {
+export default function TrailFxOverlay({ config, touch, sharedRuntimeRef }: { config: TrailFxConfig; touch: boolean; sharedRuntimeRef?: MutableRefObject<TrailFxRuntime | null> }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const runtimeRef = useRef<TrailFxRuntime | null>(null);
   const configRef = useRef(config); configRef.current = config;
@@ -21,6 +21,7 @@ export default function TrailFxOverlay({ config, touch }: { config: TrailFxConfi
       onError: message => { console.warn('Trail FX disabled:', message); canvas.style.display = 'none'; },
     });
     runtimeRef.current = runtime;
+    if (sharedRuntimeRef) sharedRuntimeRef.current = runtime;
     if (!runtime) { canvas.style.display = 'none'; return; }
     const forward = (kind: 'move' | 'down' | 'up' | 'cancel' | 'leave') => (event: PointerEvent) => {
       if (event.pointerType === 'touch' && !touchRef.current) return;
@@ -42,6 +43,7 @@ export default function TrailFxOverlay({ config, touch }: { config: TrailFxConfi
       observer.disconnect();
       runtime.destroy();
       runtimeRef.current = null;
+      if (sharedRuntimeRef) sharedRuntimeRef.current = null;
     };
   }, []);
 

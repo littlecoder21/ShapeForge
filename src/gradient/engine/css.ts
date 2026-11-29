@@ -12,6 +12,7 @@ import { curveProgress, isShapedTransition, smoothedRamp, stopRgba } from './ram
 import { textureDataUri, textureOverlay } from './textures';
 import { textMaskDataUri } from './text';
 import { halftoneBake, usesHalftone } from '../halftone/bridge';
+import { rasterizeMeshLayer } from './meshField';
 
 /* ═══════════════════════════ CSS generation ═══════════════════════════
  * Three outputs, all produced from the structured project:
@@ -136,7 +137,12 @@ export interface ImageItem { text: string; parts?: GradientParts; label: string;
 
 export function layerImages(layer: GradientLayer, project: GradientProject, o: { alphaMul?: number; flat?: boolean; cls?: string; live?: boolean } = {}): ImageItem[] {
   // halftone: the live preview paints it on a canvas; every other output carries a still-frame SVG of the same geometry
-  if (usesHalftone(layer)) return [o.live ? { text: 'none', label: 'Halftone (live canvas)' } : { text: `url("${halftoneBake(layer.halftone!, project.canvas).uri}")`, size: '100% 100%', label: 'Halftone (baked SVG)' }];
+  if (usesHalftone(layer)) {
+    if (o.live) return [{ text: 'none', label: 'Halftone (live canvas)' }];
+    const source = layer.halftone!.sourceLayerId && project.layers.find(candidate => candidate.id === layer.halftone!.sourceLayerId && candidate.type === 'mesh' && !candidate.text);
+    const raster = source ? rasterizeMeshLayer(source, project.canvas.w, project.canvas.h) : undefined;
+    return [{ text: `url("${halftoneBake(layer.halftone!, project.canvas, raster, raster?.key).uri}")`, size: '100% 100%', label: 'Halftone (baked SVG)' }];
+  }
   if (o.flat && usesMeshField(layer)) return [{ text: `url("${meshFieldBakeUri(layer, project.canvas)}")`, size: '100% 100%', label: 'Smooth mesh field (baked image)' }];
   const line = (g: GradientParts) => `${g.fn}(${[g.head, ...g.stops].join(', ')})`;
   if (layer.type === 'noise') return [{ text: noiseDataUri(layer.noise), label: 'Grain', size: `${Math.round(layer.noise.tile)}px ${Math.round(layer.noise.tile)}px` }];

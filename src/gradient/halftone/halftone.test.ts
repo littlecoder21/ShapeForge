@@ -208,6 +208,22 @@ test('modulation and routes steer geometry', () => {
   assert.ok(!halftoneUsesPointer(defaultDoc({ layers: [m] })));
 });
 
+test('pointer interaction styles alter geometry and activate live pointer tracking', () => {
+  const plain = flat(0.7), interactive = flat(0.7);
+  interactive.pointerEffect = { style: 'repel', radius: 400, strength: 1 };
+  interactive.advanced.maxDisplace = 10;
+  assert.notEqual(sig(gen(plain)), sig(gen(interactive)));
+  assert.ok(halftoneUsesPointer(defaultDoc({ layers: [interactive] })));
+});
+
+test('an external mesh raster supplies halftone dot colours', () => {
+  const layer = flat(0.7);
+  const raster = { w: 1, h: 1, data: new Uint8ClampedArray([220, 40, 80, 255]) };
+  const geometry = generateLayer(layer, { seed: 7 }, { ...O, sourceRaster: raster, sourceKey: 'mesh:test' });
+  assert.ok(geometry.inks[0].elements.rgb);
+  assert.deepEqual(Array.from(geometry.inks[0].elements.rgb!.subarray(0, 3)), [220, 40, 80]);
+});
+
 /* ───────────── multi-ink colour & print effects ───────────── */
 
 test('CMYK has four independent inks at the classic screen angles', () => {
@@ -276,6 +292,24 @@ test('normalizeDoc repairs garbage and old documents', () => {
       assert.ok(gen(l).count >= 0, 'and it renders');
     }
   }
+  const linked = normalizeDoc({ sourceLayerId: 'mesh-id', layers: [{ pointerEffect: { style: 'swirl', radius: -10, strength: 3 } }] });
+  assert.equal(linked.sourceLayerId, 'mesh-id');
+  assert.deepEqual(linked.layers[0].pointerEffect, { style: 'swirl', radius: 16, strength: 1 });
+  const trail = normalizeDoc({ layers: [{ pointerEffect: { style: 'trailfx' } }] });
+  assert.equal(trail.layers[0].pointerEffect.style, 'trailfx');
+});
+
+test('TrailFX halftone interaction follows the supplied path instead of a circular pointer field', () => {
+  const layer = flat(0.7);
+  layer.pointerEffect = { style: 'trailfx', radius: 90, strength: 0.8 };
+  const still = generateLayer(layer, { seed: 7 }, O);
+  const followed = generateLayer(layer, { seed: 7 }, {
+    ...O,
+    trailPath: [{ x: 80, y: 150, age: 0.1 }, { x: 320, y: 150, age: 0.1 }],
+    trailKey: 1,
+  });
+  assert.notEqual(sig(followed), sig(still));
+  assert.ok(finite(ink0(followed).x, ink0(followed).n) && finite(ink0(followed).size, ink0(followed).n));
 });
 
 test('normalizeDoc is idempotent and survives a JSON round-trip', () => {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Switch, ValueControl } from '../../../shared/controls';
 import { useStore } from '../../engine/store';
+import type { GradientProject } from '../../engine/model';
 import { useStudio } from '../ui';
 import type { HalftoneDoc, HalftoneLayer, MappingConfig } from '../../halftone/types';
 
@@ -14,6 +15,7 @@ type Group = 'pattern' | 'shape' | 'color' | 'animation' | 'advanced';
 export interface HT {
   layerId: string;
   doc: HalftoneDoc;
+  project: GradientProject;
   sub: HalftoneLayer;
   canvas: { w: number; h: number };
   locked: boolean;
@@ -32,6 +34,7 @@ export function useHalftone(layerId: string): HT | null {
   const { store, announce } = useStudio();
   const layer = useStore(store, s => s.project.layers.find(l => l.id === layerId) ?? null);
   const canvas = useStore(store, s => s.project.canvas);
+  const project = useStore(store, s => s.project);
   const doc = layer?.halftone ?? null;
   const sub = doc ? doc.layers.find(l => l.id === doc.selected) ?? doc.layers[0] : null;
 
@@ -44,8 +47,8 @@ export function useHalftone(layerId: string): HT | null {
     if (!doc || !sub) return null;
     const patch: HT['patch'] = (group, p, key) => editSub(s => ({ ...s, [group]: { ...(s[group] as object), ...p } }), key ?? `ht:${group}:${Object.keys(p).join(',')}`);
     const patchMap: HT['patchMap'] = (part, p, key) => editSub(s => ({ ...s, mapping: { ...s.mapping, [part]: { ...s.mapping[part], ...p } } }), key ?? `ht:map:${part}:${Object.keys(p).join(',')}`);
-    return { layerId, doc, sub, canvas, locked: sub.locked, editDoc, editSub, patch, patchMap, announce };
-  }, [doc, sub, canvas, layerId, editDoc, editSub, announce]);
+    return { layerId, doc, project, sub, canvas, locked: sub.locked, editDoc, editSub, patch, patchMap, announce };
+  }, [doc, project, sub, canvas, layerId, editDoc, editSub, announce]);
 }
 
 /* ───────────── controls ───────────── */

@@ -33,7 +33,7 @@ export interface Sampler {
   hasColor: boolean;
 }
 
-export interface SamplerOptions { scrollX?: number; scrollY?: number }
+export interface SamplerOptions { scrollX?: number; scrollY?: number; raster?: SourceRaster }
 
 const tri = (t: number) => { const f = t - Math.floor(t); return f < 0.5 ? f * 2 : 2 - f * 2; };
 
@@ -47,8 +47,8 @@ export function createSampler(spec: SourceSpec, W: number, H: number, opts: Samp
   const scale = Math.max(2, spec.scale), sx = opts.scrollX ?? 0, sy = opts.scrollY ?? 0;
   const seed = spec.seed, soft = spec.softness, k = 1 / (0.04 + soft * 1.2);
   const key = rasterKey(spec, W, H);
-  const raster = key ? getRaster(key) : undefined;
-  const rasterMode = isRasterKind(spec);
+  const raster = opts.raster ?? (key ? getRaster(key) : undefined);
+  const rasterMode = !!opts.raster || isRasterKind(spec);
 
   const post = (s: number) => {
     let v = s;

@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react';
+import { memo, useMemo, useRef } from 'react';
 import { effectDefs, layerCss, stableNames } from '../engine/css';
 import type { GradientLayer, GradientProject } from '../engine/model';
 import { planSingleLayer, resolveRenderProject } from '../interactive/singleLayer';
@@ -9,6 +9,8 @@ import MeshFieldCanvas from './MeshFieldCanvas';
 import HalftoneCanvas from './HalftoneCanvas';
 import { bleedOf } from '../engine/geom';
 import { usesHalftone } from '../halftone/bridge';
+import { rasterizeMeshLayer } from '../engine/meshField';
+import type { TrailFxRuntime } from '../interactive/trailfx/runtime';
 
 /** One <style> per layer: React only rewrites the style of the layer that actually changed, so dragging a handle on one
  *  layer never forces the browser to re-rasterise (blur!) the others. */
@@ -26,6 +28,20 @@ function LayeredArt({ project: source, rootClass, playing = false, interactiveSh
   const project = useMemo(() => resolveRenderProject(source), [source]);
   const singleLayer = useMemo(() => planSingleLayer(source), [source]);
   const visible = project.layers.filter(l => l.visible);
+  const halftoneSources = useMemo(() => {
+    const sources = new Map<string, ReturnType<typeof rasterizeMeshLayer>>();
+    const meshes = new Map<string, ReturnType<typeof rasterizeMeshLayer>>();
+    for (const layer of visible) {
+      if (!usesHalftone(layer) || !layer.halftone?.sourceLayerId) continue;
+      const mesh = project.layers.find(candidate => candidate.id === layer.halftone!.sourceLayerId && candidate.type === 'mesh' && !candidate.text);
+      if (mesh) {
+        let raster = meshes.get(mesh.id);
+        if (!raster) { raster = rasterizeMeshLayer(mesh, project.canvas.w, project.canvas.h); meshes.set(mesh.id, raster); }
+        sources.set(layer.id, raster);
+      }
+    }
+    return sources;
+  }, [project]);
   const effectKey = JSON.stringify([project.canvas, visible.map(l => [l.id, l.effects, l.type === 'mesh' ? l.mesh.points.map(point => point.effects) : []])]);
   const names = { ...stableNames, scope: rootClass };
   const defs = useMemo(() => effectDefs(project, names), [effectKey, rootClass]);
@@ -33,6 +49,7 @@ function LayeredArt({ project: source, rootClass, playing = false, interactiveSh
   // Trail FX: a project-level multi-pass pointer effect drawn over the layers. Only the live stage (`gs-art`) runs it, so
   // thumbnails and the before/after comparison never open extra WebGL contexts.
   const trailFx = useMemo(() => normalizeInteractiveSettings(source.shader), [source.shader]);
+  const trailFxRuntimeRef = useRef<TrailFxRuntime | null>(null);
   return <div className={`${rootClass} gs-art-root${playing ? ' gs-play' : ''} ${className}`} style={{ backgroundColor: project.background || undefined }} data-testid={testId} data-single-layer={project !== source ? 'on' : undefined}>
     {visible.map(l => <LayerStyle key={l.id} layer={l} canvas={project.canvas} rootSel={rootSel} scope={rootClass} />)}
     {[...visible].reverse().map(l => {
@@ -48,13 +65,13 @@ function LayeredArt({ project: source, rootClass, playing = false, interactiveSh
         && (!singleLayer.active || l.id === singleLayer.hostId)
         && <InteractiveCanvas project={project} layer={l} interactive={interactiveShaders} />}
       {meshFieldEnabled && <MeshFieldCanvas layer={l} canvas={project.canvas} />}
-      {halftone && <HalftoneCanvas doc={l.halftone!} canvas={project.canvas} bleed={bleedOf(l, project.canvas)} playing={playing} testId={`gs-halftone-${l.id}`} />}
+      {halftone && <HalftoneCanvas doc={l.halftone!} canvas={project.canvas} bleed={bleedOf(l, project.canvas)} playing={playing} testId={`gs-halftone-${l.id}`} sourceRaster={halftoneSources.get(l.id)} sourceKey={halftoneSources.get(l.id)?.key} trailFxRuntimeRef={trailFxRuntimeRef} />}
       {l.text
         ? <span className="g-text">{l.text.content}</span>
         : l.type === 'mesh' && !meshFieldEnabled && [...l.mesh.points].map((point, index) => ({ point, index })).reverse().map(({ point, index }) => <i key={point.id} className={`mesh-point-${index}`} />)}
       </i>;
     })}
-    {rootClass === 'gs-art' && trailFx.trailFx?.enabled && <TrailFxOverlay config={trailFx.trailFx} touch={trailFx.touchEnabled} />}
+    {rootClass === 'gs-art' && trailFx.trailFx?.enabled && <TrailFxOverlay config={trailFx.trailFx} touch={trailFx.touchEnabled} sharedRuntimeRef={trailFxRuntimeRef} />}
     {defs && <svg width="0" height="0" style={{ position: 'absolute' }}><defs dangerouslySetInnerHTML={{ __html: defs }} /></svg>}
   </div>;
 }

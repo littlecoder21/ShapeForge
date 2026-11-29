@@ -1320,6 +1320,7 @@ export function createTrailFx(canvas, options) {
     lastFrame = 0,
     sum = 0,
     count = 0,
+    frameRevision = 0,
     dead = false;
   function frame(time) {
     if (dead) return;
@@ -1333,6 +1334,7 @@ export function createTrailFx(canvas, options) {
       tickPointer(clock.dt);
       try {
         renderFrame();
+        frameRevision++;
       } catch (error) {
         dead = true;
         cancelAnimationFrame(raf);
@@ -1383,6 +1385,20 @@ export function createTrailFx(canvas, options) {
       rect = canvas.getBoundingClientRect();
     },
     resize,
+    getTrail() {
+      const recent = history.filter((sample) => clock.now - sample.t <= 1.6);
+      const count = Math.min(32, recent.length);
+      const points = Array.from({ length: count }, (_, i) => {
+        const index = count <= 1 ? recent.length - 1 : Math.floor((i * (recent.length - 1)) / (count - 1));
+        const sample = recent[index];
+        return {
+          clientX: rect.left + sample.x,
+          clientY: rect.top + sample.y,
+          age: Math.max(0, clock.now - sample.t),
+        };
+      });
+      return { revision: frameRevision, points };
+    },
     setConfig(next) {
       const rebuild = sig(next) !== signature;
       config = next;

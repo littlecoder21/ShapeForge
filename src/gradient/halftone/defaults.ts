@@ -77,6 +77,7 @@ export const defaultAdvanced = (over: Partial<AdvancedConfig> = {}): AdvancedCon
 export function defaultLayer(over: Partial<HalftoneLayer> = {}): HalftoneLayer {
   return {
     id: hid('hl'), name: 'Halftone', visible: true, locked: false, solo: false, group: '', opacity: 1, blend: 'normal', seed: 7,
+    pointerEffect: { style: 'none', radius: 140, strength: 0.7 },
     pattern: defaultPattern(), shape: defaultShape(), mapping: defaultMapping(), fields: [], color: defaultColor(), modulation: [], animation: defaultAnim(), advanced: defaultAdvanced(),
     ...over,
   };
@@ -336,9 +337,11 @@ export function normalizeAdvanced(raw: unknown): AdvancedConfig {
 
 export function normalizeLayer(raw: unknown, index = 0): HalftoneLayer {
   const d = defaultLayer(), r = isRecord(raw) ? raw : {}, m = isRecord(r.mapping) ? r.mapping : {};
+  const pointerEffect = isRecord(r.pointerEffect) ? r.pointerEffect : {};
   return {
     id: str(r.id, d.id, 40) || d.id, name: str(r.name, `Halftone ${index + 1}`, 80), visible: bool(r.visible, true), locked: bool(r.locked, false), solo: bool(r.solo, false), group: str(r.group, '', 60),
     opacity: num(r.opacity, 1, 0, 1), blend: oneOf(r.blend, HT_BLENDS, 'normal'), seed: Math.round(num(r.seed, d.seed, 0, 99999)), pattern: normalizePattern(r.pattern), shape: normalizeShape(r.shape),
+    pointerEffect: { style: oneOf(pointerEffect.style, ['none', 'repel', 'attract', 'swirl', 'ripple', 'grow', 'shrink', 'spotlight', 'scatter', 'trailfx'] as const, 'none'), radius: num(pointerEffect.radius, 140, 16, 1200), strength: num(pointerEffect.strength, 0.7, 0, 1) },
     mapping: { source: normalizeSource(m.source), tone: normalizeTone(m.tone), size: normalizeSize(m.size), routes: normalizeRoutes(m.routes), mask: normalizeMask(m.mask) },
     fields: normalizeFields(r.fields), color: normalizeColor(r.color), modulation: normalizeMods(r.modulation), animation: normalizeAnim(r.animation), advanced: normalizeAdvanced(r.advanced),
   };
@@ -353,6 +356,7 @@ export function normalizeDoc(raw: unknown): HalftoneDoc {
   return {
     version: HALFTONE_VERSION, layers, selected: typeof r.selected === 'string' && ids.has(r.selected) ? r.selected : layers[0].id,
     paper: { enabled: bool(paper.enabled, true), color: hex(paper.color, '#f7f4ec') }, seed: Math.round(num(r.seed, 7, 0, 99999)), time: num(r.time, 0, 0, 3600),
+    sourceLayerId: typeof r.sourceLayerId === 'string' ? r.sourceLayerId.slice(0, 40) : undefined,
     quality: oneOf(r.quality, ['auto', 'draft', 'full'] as const, 'auto'), pointer: { x: num(pointer.x, 50, -50, 150), y: num(pointer.y, 50, -50, 150) },
   };
 }

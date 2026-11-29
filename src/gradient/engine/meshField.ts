@@ -1,6 +1,52 @@
 import { clamp01, decodeColor, ditherAt, encodeColor, hexToUnit, linearToOklab, oklabToLinear, srgbToLinear, linearToSrgb, type Vec3 } from './colorScience';
 import { fbm, hash2, rng } from './fieldNoise';
 import { normalizeMeshField, type MeshFieldSettings } from './meshFieldSettings';
+import type { GradientLayer } from './model';
+
+export interface MeshLayerRaster { w: number; h: number; data: Uint8ClampedArray; key: string }
+
+/** A bounded-resolution mesh image for halftone layers that sample another mesh for dot colour. */
+export function rasterizeMeshLayer(layer: GradientLayer, width: number, height: number, edge = 192): MeshLayerRaster {
+  const scale = Math.min(1, edge / Math.max(width, height, 1));
+  const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+  const key = `${layer.id}:${JSON.stringify([layer.mesh, layer.opacity, layer.transform, layer.effects, layer.mask])}`;
+  if (layer.mesh.field.enabled) {
+    const points = layer.mesh.points.map(point => ({
+      x: point.x, y: point.y, color: point.color, alpha: point.alpha, size: point.size,
+      core: point.core, strength: point.strength, aspect: point.aspect, angle: point.angle, transform: point.transform,
+    }));
+    const data = renderMeshField({ points, base: layer.mesh.base || undefined, seed: layer.mesh.seed }, layer.mesh.field, w, h, { aspect: width / Math.max(1, height) });
+    if (layer.opacity < 1) for (let i = 3; i < data.length; i += 4) data[i] *= layer.opacity;
+    return { w, h, data, key };
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('Could not create a mesh sampling canvas');
+  if (layer.mesh.base) { ctx.fillStyle = layer.mesh.base; ctx.fillRect(0, 0, w, h); }
+  ctx.globalCompositeOperation = 'screen';
+  [...layer.mesh.points].reverse().forEach(point => {
+    const radius = Math.max(0.01, (point.size / 100) * w), mid = 25 + (point.core ?? layer.mesh.core) * 0.5;
+    const transform = { x: 0, y: 0, scale: 1, rotate: 0, ...(point.transform ?? {}) };
+    const rgb = /^#([0-9a-f]{6})$/i.exec(point.color)?.[1] ?? '000000';
+    const color = (alpha: number) => `rgba(${parseInt(rgb.slice(0, 2), 16)},${parseInt(rgb.slice(2, 4), 16)},${parseInt(rgb.slice(4, 6), 16)},${alpha})`;
+    ctx.save();
+    ctx.translate(((point.x + (transform.x ?? 0)) / 100) * w, ((point.y + (transform.y ?? 0)) / 100) * h);
+    ctx.rotate(((transform.rotate ?? 0) * Math.PI) / 180);
+    ctx.scale(transform.scale ?? 1, transform.scale ?? 1);
+    const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
+    gradient.addColorStop(0, color(point.alpha));
+    gradient.addColorStop(mid / 100, color(point.alpha * (1 - mid / 100)));
+    gradient.addColorStop(1, color(0));
+    ctx.fillStyle = gradient;
+    ctx.fillRect(-radius * 3, -radius * 3, radius * 6, radius * 6);
+    ctx.restore();
+  });
+  const data = ctx.getImageData(0, 0, w, h).data;
+  if (layer.opacity < 1) for (let i = 3; i < data.length; i += 4) data[i] *= layer.opacity;
+  return { w, h, data, key };
+}
 
 /* Smooth mesh colour field renderer (CPU reference). One pure function evaluates the field at any (u, v); the CPU fallback,
  * the unit tests and the GPU shader all implement exactly this maths. Cost is points × pixels, so CPU previews render at a reduced

@@ -6,6 +6,7 @@ import { generateDoc } from '../../halftone/generate';
 import { exportDocJson, exportLayerJson, importHalftoneJson, randomizeLayer } from '../../halftone/presets';
 import { PATTERN_INFO } from '../../halftone/patterns';
 import { HALFTONE_CSS_ELEMENT_LIMIT, HALFTONE_SVG_ELEMENT_LIMIT, halftonePng, halftoneSvgFile } from '../../halftone/bridge';
+import { rasterizeMeshLayer } from '../../engine/meshField';
 import { HT_BLENDS, type HalftoneLayer } from '../../halftone/types';
 import { Group, Note, Num, Pick, TextField, Tog, download, opts, type HT } from './kit';
 
@@ -80,7 +81,9 @@ export function LayersSection({ ht }: { ht: HT }) {
 /* ═══════════ Advanced section (performance, seeds, export, JSON) ═══════════ */
 
 export function AdvancedSection({ ht }: { ht: HT }) {
-  const { doc, sub, canvas, patch, editDoc, announce } = ht;
+  const { doc, sub, canvas, project, patch, editDoc, announce } = ht;
+  const sourceLayer = doc.sourceLayerId && project.layers.find(layer => layer.id === doc.sourceLayerId && layer.type === 'mesh' && !layer.text);
+  const sourceRaster = useMemo(() => sourceLayer ? rasterizeMeshLayer(sourceLayer, canvas.w, canvas.h) : undefined, [sourceLayer, canvas.w, canvas.h]);
   const a = sub.advanced;
   const [scale, setScale] = useState<1 | 2 | 3 | 4>(2);
   const [transparent, setTransparent] = useState(false);
@@ -91,10 +94,10 @@ export function AdvancedSection({ ht }: { ht: HT }) {
 
   const stats = useMemo(() => {
     try {
-      const g = generateDoc(doc, { W: canvas.w, H: canvas.h, time: doc.time, pointer: doc.pointer });
+      const g = generateDoc(doc, { W: canvas.w, H: canvas.h, time: doc.time, pointer: doc.pointer, sourceRaster, sourceKey: sourceRaster?.key });
       return { count: g.reduce((n, l) => n + l.count, 0), capped: g.some(l => l.capped), warnings: [...new Set(g.flatMap(l => l.warnings))] };
     } catch { return { count: 0, capped: false, warnings: [] as string[] }; }
-  }, [doc, canvas.w, canvas.h]);
+  }, [doc, canvas.w, canvas.h, sourceRaster]);
 
   const run = async (label: string, job: () => Promise<void> | void) => {
     setBusy(label); setMessage('');
@@ -133,8 +136,8 @@ export function AdvancedSection({ ht }: { ht: HT }) {
       <Tog label="Transparent background (no paper)" checked={transparent} onChange={setTransparent} />
       <Note>{canvas.w * scale} × {canvas.h * scale} px{canvas.w * scale > 8192 || canvas.h * scale > 8192 ? ' — will be limited to 8192 px' : ''}. Only the halftone layer is exported here; use Export for the whole composition.</Note>
       <div className="btn-row">
-        <button type="button" className="btn small" disabled={!!busy} onClick={() => void run('PNG export', async () => { download(`halftone@${scale}x.png`, await halftonePng(doc, canvas, scale, transparent), 'image/png'); announce('PNG exported'); })}><Download />{busy === 'PNG export' ? 'Rendering…' : 'PNG'}</button>
-        <button type="button" className="btn small" disabled={!!busy} onClick={() => void run('SVG export', () => { download('halftone.svg', halftoneSvgFile(doc, canvas, transparent), 'image/svg+xml'); announce('SVG exported'); })}><Download />SVG</button>
+        <button type="button" className="btn small" disabled={!!busy} onClick={() => void run('PNG export', async () => { download(`halftone@${scale}x.png`, await halftonePng(doc, canvas, scale, transparent, sourceRaster, sourceRaster?.key), 'image/png'); announce('PNG exported'); })}><Download />{busy === 'PNG export' ? 'Rendering…' : 'PNG'}</button>
+        <button type="button" className="btn small" disabled={!!busy} onClick={() => void run('SVG export', () => { download('halftone.svg', halftoneSvgFile(doc, canvas, transparent, sourceRaster, sourceRaster?.key), 'image/svg+xml'); announce('SVG exported'); })}><Download />SVG</button>
       </div>
       {message && <Note tone="warn">{message}</Note>}
     </Group>

@@ -11,6 +11,7 @@ import { textureOverlay as textureLayout } from './textures';
 import { IDENTITY, type GradientLayer, type GradientProject } from './model';
 import { textSvgMarkup } from './text';
 import { halftoneSvgParts, usesHalftone } from '../halftone/bridge';
+import { rasterizeMeshLayer } from './meshField';
 
 /* ═══════════ SVG generation ═══════════
  * linear / radial → native <linearGradient> / <radialGradient> (spreadMethod="repeat" for repeating).
@@ -72,7 +73,9 @@ export function layerSvg(layer: GradientLayer, project: GradientProject, id: str
     inner = `<rect x="${r2(-bx)}" y="${r2(-by)}" width="${r2(w + 2 * bx)}" height="${r2(h + 2 * by)}" fill="${layer.solidColor}"/>`;
   } else if (usesHalftone(layer)) {
     // the halftone's real geometry (circles, paths, <use>) — vector, resolution independent, same picture as the canvas
-    const ht = halftoneSvgParts(layer.halftone!, project.canvas, id);
+    const source = layer.halftone!.sourceLayerId && project.layers.find(candidate => candidate.id === layer.halftone!.sourceLayerId && candidate.type === 'mesh' && !candidate.text);
+    const raster = source ? rasterizeMeshLayer(source, w, h) : undefined;
+    const ht = halftoneSvgParts(layer.halftone!, project.canvas, id, raster, raster?.key);
     if (ht.defs) defs.push(ht.defs);
     inner = ht.body;
   } else if (usesMeshField(layer)) {
