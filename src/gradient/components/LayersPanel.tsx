@@ -6,6 +6,7 @@ import { SOLID_SWATCHES, setSolidColor } from '../engine/solidColors';
 import { useStore } from '../engine/store';
 import { LAYER_TEMPLATES, typeIcon } from '../engine/templates';
 import { normalizeInteractiveSettings } from '../interactive/types';
+import { usesHalftone } from '../halftone/bridge';
 import { ValueControl } from '../../shared/controls';
 import LayerCssPanel from './LayerCssPanel';
 import { ColorInput, useStudio } from './ui';
@@ -13,6 +14,11 @@ import { ColorInput, useStudio } from './ui';
 const ROW = 54;
 
 function LayerThumb({ layer }: { layer: GradientLayer }) {
+  if (usesHalftone(layer)) {
+    // a cheap stand-in (a dot screen in the first ink on the paper colour): rendering the real geometry for every row would slow every edit
+    const doc = layer.halftone!, ink = doc.layers[0]?.color.inks[0]?.color ?? '#111111';
+    return <span className="gs-lthumb" style={{ backgroundColor: doc.paper.enabled ? doc.paper.color : 'transparent', backgroundImage: `radial-gradient(circle at 50% 50%, ${ink} 0 34%, transparent 37%)`, backgroundSize: '9px 9px' }} />;
+  }
   const bg = gradientFn({ ...layer, repeating: layer.repeating, anim: { ...layer.anim, enabled: false } }, { canvas: { w: 120, h: 80 } } as GradientProject, { flat: true });
   return <span className="gs-lthumb" style={{ backgroundImage: bg }} />;
 }
@@ -77,7 +83,7 @@ export default function LayersPanel({ onSelected }: { onSelected?: () => void })
           <button type="button" className="gs-eye" onClick={() => toggle(l)} aria-label={l.visible ? `Hide ${l.name}` : `Show ${l.name}`} aria-pressed={l.visible} data-testid="layer-eye">{l.visible ? <Eye /> : <EyeOff />}</button>
           <button type="button" className="gs-layerbtn" onClick={() => select(l.id)} aria-label={`Select ${l.name}`} aria-current={l.id === layerId} data-testid="layer-select">
             <LayerThumb layer={l} />
-            <span className="gs-lname">{l.name}<small>{l.text ? 'T text layer' : l.solidColor !== undefined ? 'solid color' : `${l.repeating ? 'repeating ' : ''}${l.type}`}{l.blend !== 'normal' ? ` · ${l.blend}` : ''}{l.opacity < 1 ? ` · ${Math.round(l.opacity * 100)}%` : ''}</small></span>
+            <span className="gs-lname">{l.name}<small>{l.text ? 'T text layer' : usesHalftone(l) ? `halftone · ${l.halftone!.layers.length} layer${l.halftone!.layers.length === 1 ? '' : 's'}` : l.solidColor !== undefined ? 'solid color' : `${l.repeating ? 'repeating ' : ''}${l.type}`}{l.blend !== 'normal' ? ` · ${l.blend}` : ''}{l.opacity < 1 ? ` · ${Math.round(l.opacity * 100)}%` : ''}</small></span>
           </button>
           <span className="gs-lact">
             {l.id === layerId && <>

@@ -2,6 +2,8 @@ import { clamp } from './color';
 import { TEXTURE_DEFAULTS, normalizeTexture, type TextureParams } from './textureControls';
 import { DEFAULT_INTERACTIVE_SETTINGS, DEFAULT_SHADER_LAYER, normalizeInteractiveSettings, normalizeShaderLayer, type InteractiveSettings, type ShaderLayerConfig } from '../interactive/types';
 import { DEFAULT_MESH_FIELD, normalizeMeshField, normalizePointField, type MeshFieldSettings } from './meshFieldSettings';
+import { cloneLayerWithFreshIds, normalizeDoc } from '../halftone/defaults';
+import type { HalftoneDoc } from '../halftone/types';
 import { isEasing, isFalloff, type EasingName, type FalloffKind } from './transitions';
 
 /* ═══════════════════════════ Gradient Studio data model ═══════════════════════════
@@ -192,6 +194,8 @@ export interface GradientLayer {
   solidColor?: string;
   /** Optional editable typography content; the layer's paint, effects, and compositing remain fully active. */
   text?: TextLayerData;
+  /** Halftone Studio document (many halftone sub-layers). When present the layer is painted by the halftone engine; every ordinary layer feature still applies. */
+  halftone?: HalftoneDoc;
 }
 
 /** How the generated code names and sizes things — all user-editable in the Output panel. */
@@ -312,6 +316,11 @@ export function cloneLayer(l: GradientLayer, keepId = false): GradientLayer {
     c.effects.forEach(e => { e.id = uid('e'); });
     c.mesh.points.forEach(p => p.effects?.forEach(e => { e.id = uid('e'); }));
     c.anim.tracks.forEach(t => { t.id = uid('t'); if (t.stopId) t.stopId = map.get(t.stopId) ?? t.stopId; });
+    if (c.halftone) {
+      const at = Math.max(0, c.halftone.layers.findIndex(x => x.id === c.halftone!.selected));
+      const layers = c.halftone.layers.map(cloneLayerWithFreshIds);
+      c.halftone = { ...c.halftone, layers, selected: layers[at]?.id ?? '' };
+    }
   }
   return c;
 }
@@ -402,6 +411,7 @@ export function normalizeProject(raw: unknown): GradientProject {
       })),
     };
     merged.noise = { ...DEFAULT_NOISE, ...(l.noise ?? {}) };
+    if (l.halftone && typeof l.halftone === 'object') merged.halftone = normalizeDoc(l.halftone); else delete merged.halftone;
     const curve = l.curve ?? DEFAULT_CURVE;
     const curveValue = (value: number | undefined, fallback: number) => {
       const number = Number(value ?? fallback);

@@ -3,13 +3,15 @@ import { pointRadii } from './mesh';
 import { curvePoint } from './curve';
 import { layerMaskPath } from './layerMask';
 import { IDENTITY, type GradientLayer } from './model';
+import { usesHalftone } from '../halftone/bridge';
+import { dragHalftone, halftoneHandles } from '../halftone/handles';
 
 /* ═══════════ Direct manipulation: handles + drag maths ═══════════
  * Handles live in the layer's own coordinate space and are mapped to the canvas with the layer matrix, so they stay
  * glued to the gradient when the layer is moved / rotated / scaled. All maths is pure (testable without a DOM).
  */
 
-export type HandleKind = 'origin' | 'move' | 'angle' | 'from' | 'rx' | 'ry' | 'stop' | 'curve-point' | 'mask-corner' | 'mask-control' | 'tf-move' | 'tf-scale' | 'tf-rotate' | 'point' | 'psize';
+export type HandleKind = 'origin' | 'move' | 'angle' | 'from' | 'rx' | 'ry' | 'stop' | 'curve-point' | 'mask-corner' | 'mask-control' | 'tf-move' | 'tf-scale' | 'tf-rotate' | 'point' | 'psize' | 'ht';
 export interface Handle { id: string; kind: HandleKind; x: number; y: number; stopId?: string; pointIndex?: number; maskIndex?: number; color?: string; r: number; pri: number; label?: string; locked?: boolean }
 export interface Overlay {
   /** matrix applied to `local` geometry (layer space → canvas) */
@@ -59,6 +61,10 @@ export function layerOverlay(layer: GradientLayer, canvas: Canvas, mode: 'gradie
     return { matrix: M, local, handles };
   }
 
+  if (usesHalftone(layer)) {
+    const ht = halftoneHandles(layer, canvas, map);
+    return { matrix: M, local: [...local, ...ht.local], handles: [...handles, ...ht.handles] };
+  }
   if (layer.type === 'noise') return { matrix: M, local, handles };
   if (layer.type === 'mesh') {
     layer.mesh.points.forEach(p => {
@@ -219,6 +225,11 @@ export function dragHandle({ start, handle, pointer, startPointer, canvas, shift
       const pointTransform = { ...IDENTITY, ...(sp.transform ?? {}) };
       const centerX = ((sp.x + pointTransform.x) / 100) * w;
       next.mesh = { ...next.mesh, points: next.mesh.points.map(x => (x.id === sp.id ? { ...x, size: Math.round(Math.max(4, Math.min(160, (Math.abs(p.x - centerX) / w / pointTransform.scale) * 100)) * 10) / 10 } : x)) };
+      break;
+    }
+    case 'ht': {
+      const doc = dragHalftone(start, handle, p, p0, canvas, shift);
+      if (doc) next.halftone = doc;
       break;
     }
     case 'tf-scale': {

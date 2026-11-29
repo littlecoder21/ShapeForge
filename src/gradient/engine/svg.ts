@@ -10,6 +10,7 @@ import { layerMaskPath } from './layerMask';
 import { textureOverlay as textureLayout } from './textures';
 import { IDENTITY, type GradientLayer, type GradientProject } from './model';
 import { textSvgMarkup } from './text';
+import { halftoneSvgParts, usesHalftone } from '../halftone/bridge';
 
 /* ═══════════ SVG generation ═══════════
  * linear / radial → native <linearGradient> / <radialGradient> (spreadMethod="repeat" for repeating).
@@ -69,6 +70,11 @@ export function layerSvg(layer: GradientLayer, project: GradientProject, id: str
 
   if (layer.solidColor !== undefined) {
     inner = `<rect x="${r2(-bx)}" y="${r2(-by)}" width="${r2(w + 2 * bx)}" height="${r2(h + 2 * by)}" fill="${layer.solidColor}"/>`;
+  } else if (usesHalftone(layer)) {
+    // the halftone's real geometry (circles, paths, <use>) — vector, resolution independent, same picture as the canvas
+    const ht = halftoneSvgParts(layer.halftone!, project.canvas, id);
+    if (ht.defs) defs.push(ht.defs);
+    inner = ht.body;
   } else if (usesMeshField(layer)) {
     // the smooth mesh field as its baked image: the same picture the studio and PNG show, instead of the stacked radial points
     const fieldUri = meshFieldBakeUri(layer, project.canvas);
@@ -200,7 +206,7 @@ export function isNativePaint(project: GradientProject) {
   const vis = project.layers.filter(l => l.visible);
   if (vis.length !== 1 || project.background) return false;
   const l = vis[0];
-  return (l.type === 'linear' || l.type === 'radial') && l.blend === 'normal' && l.opacity === 1 && !l.texture.enabled && isIdentityTransform(l) && !activeEffects(l.effects).length && blurOf(l.effects) === 0;
+  return !usesHalftone(l) && (l.type === 'linear' || l.type === 'radial') && l.blend === 'normal' && l.opacity === 1 && !l.texture.enabled && isIdentityTransform(l) && !activeEffects(l.effects).length && blurOf(l.effects) === 0;
 }
 
 export const angleNorm = normDeg;

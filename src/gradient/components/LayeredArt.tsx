@@ -6,11 +6,15 @@ import { normalizeInteractiveSettings } from '../interactive/types';
 import InteractiveCanvas from './InteractiveCanvas';
 import TrailFxOverlay from './TrailFxOverlay';
 import MeshFieldCanvas from './MeshFieldCanvas';
+import HalftoneCanvas from './HalftoneCanvas';
+import { bleedOf } from '../engine/geom';
+import { usesHalftone } from '../halftone/bridge';
 
 /** One <style> per layer: React only rewrites the style of the layer that actually changed, so dragging a handle on one
  *  layer never forces the browser to re-rasterise (blur!) the others. */
 const LayerStyle = memo(function LayerStyle({ layer, canvas, rootSel, scope }: { layer: GradientLayer; canvas: GradientProject['canvas']; rootSel: string; scope: string }) {
-  const css = useMemo(() => layerCss(layer, { canvas } as GradientProject, { rootSel, names: { ...stableNames, scope } }), [layer, canvas, rootSel, scope]);
+  // live: the halftone is painted by <HalftoneCanvas>, so its baked SVG background is skipped here
+  const css = useMemo(() => layerCss(layer, { canvas } as GradientProject, { rootSel, names: { ...stableNames, scope }, live: true }), [layer, canvas, rootSel, scope]);
   return <style>{css}</style>;
 });
 
@@ -33,16 +37,18 @@ function LayeredArt({ project: source, rootClass, playing = false, interactiveSh
     {visible.map(l => <LayerStyle key={l.id} layer={l} canvas={project.canvas} rootSel={rootSel} scope={rootClass} />)}
     {[...visible].reverse().map(l => {
       const meshFieldEnabled = l.type === 'mesh' && l.mesh.field.enabled && !l.text;
+      const halftone = usesHalftone(l);
       return <i
         key={l.id}
         className={`g-layer g-${l.id}${project.shader?.enabled && l.shader?.enabled ? ' gs-layer-shader' : ''}`}
-        style={meshFieldEnabled ? { backgroundImage: 'none', backgroundColor: 'transparent' } : undefined}
+        style={meshFieldEnabled || halftone ? { backgroundImage: 'none', backgroundColor: 'transparent' } : undefined}
       >
       {project.shader?.enabled && l.shader?.enabled && (project.shader.renderBackend !== 'css'
         || (l.shader.procedural?.enabled && l.shader.procedural.mode === 'full' && l.shader.procedural.mesh.render === 'unified-field'))
         && (!singleLayer.active || l.id === singleLayer.hostId)
         && <InteractiveCanvas project={project} layer={l} interactive={interactiveShaders} />}
       {meshFieldEnabled && <MeshFieldCanvas layer={l} canvas={project.canvas} />}
+      {halftone && <HalftoneCanvas doc={l.halftone!} canvas={project.canvas} bleed={bleedOf(l, project.canvas)} playing={playing} testId={`gs-halftone-${l.id}`} />}
       {l.text
         ? <span className="g-text">{l.text.content}</span>
         : l.type === 'mesh' && !meshFieldEnabled && [...l.mesh.points].map((point, index) => ({ point, index })).reverse().map(({ point, index }) => <i key={point.id} className={`mesh-point-${index}`} />)}

@@ -9,6 +9,7 @@ import { clipLayerMask } from './layerMask';
 import { IDENTITY, type BlendMode, type GradientLayer, type GradientProject } from './model';
 import { projectSvg } from './svg';
 import { renderMeshField } from './meshField';
+import { drawHalftoneIntoContext, usesHalftone } from '../halftone/bridge';
 
 /* ═══════════ PNG / canvas renderer ═══════════
  * Draws the same geometry as the CSS output with the 2D canvas API. Each layer is rendered to its own
@@ -27,11 +28,16 @@ function addStops(g: CanvasGradient, stops: { offset: number; color: RGBA }[], f
   for (let k = 0; k < reps; k++) for (const s of stops) g.addColorStop(Math.min(1, Math.max(0, from + ((k + s.offset) / reps) * (to - from))), rgbaCss(s.color));
 }
 
-function fillLayer(ctx: CanvasRenderingContext2D, layer: GradientLayer, project: GradientProject): boolean {
+function fillLayer(ctx: CanvasRenderingContext2D, layer: GradientLayer, project: GradientProject, scale = 1): boolean {
   const { w, h } = project.canvas, bleed = bleedOf(layer, project.canvas), bx = bleed * w, by = bleed * h;
   ctx.save();
   ctx.beginPath(); ctx.rect(-bx, -by, w + 2 * bx, h + 2 * by); ctx.clip();
   if (layer.mask.enabled) clipLayerMask(ctx, layer.mask, project.canvas);
+  if (usesHalftone(layer)) {
+    drawHalftoneIntoContext(ctx, layer.halftone!, project.canvas, scale);
+    ctx.restore();
+    return true;
+  }
   if (layer.type === 'mesh') {
     if (layer.mesh.field.enabled) {
       const points = layer.mesh.points.map(point => ({
@@ -170,7 +176,7 @@ export function renderProject(project: GradientProject, scale = 1): RenderResult
     const lc = off.getContext('2d')!;
     lc.scale(scale, scale);
     const m = layerMatrix(layer, project.canvas); lc.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
-    if (!fillLayer(lc, layer, project)) { notes.push(`“${layer.name}”: conic gradients need a newer browser for PNG export`); continue; }
+    if (!fillLayer(lc, layer, project, scale)) { notes.push(`“${layer.name}”: conic gradients need a newer browser for PNG export`); continue; }
     const fx = activeEffects(layer.effects);
     const rasterSkipped = fx.filter(e => EFFECTS[e.type].rasterUnsupported);
     if (rasterSkipped.length) notes.push(`“${layer.name}”: ${rasterSkipped.map(e => EFFECTS[e.type].label).join(', ')} ${rasterSkipped.length === 1 ? 'is' : 'are'} not included in PNG; SVG/CSS keeps the effect`);

@@ -11,6 +11,7 @@ import { layerMaskPolygon, layerMaskSvgDataUri } from './layerMask';
 import { curveProgress, isShapedTransition, smoothedRamp, stopRgba } from './ramp';
 import { textureDataUri, textureOverlay } from './textures';
 import { textMaskDataUri } from './text';
+import { halftoneBake, usesHalftone } from '../halftone/bridge';
 
 /* ═══════════════════════════ CSS generation ═══════════════════════════
  * Three outputs, all produced from the structured project:
@@ -133,7 +134,9 @@ export function gradientFn(layer: GradientLayer, project: GradientProject, o: { 
 /** One CSS <image> of a layer. A mesh layer has one per point; grain is a single tiled data-URI. */
 export interface ImageItem { text: string; parts?: GradientParts; label: string; size?: string; position?: string }
 
-export function layerImages(layer: GradientLayer, project: GradientProject, o: { alphaMul?: number; flat?: boolean; cls?: string } = {}): ImageItem[] {
+export function layerImages(layer: GradientLayer, project: GradientProject, o: { alphaMul?: number; flat?: boolean; cls?: string; live?: boolean } = {}): ImageItem[] {
+  // halftone: the live preview paints it on a canvas; every other output carries a still-frame SVG of the same geometry
+  if (usesHalftone(layer)) return [o.live ? { text: 'none', label: 'Halftone (live canvas)' } : { text: `url("${halftoneBake(layer.halftone!, project.canvas).uri}")`, size: '100% 100%', label: 'Halftone (baked SVG)' }];
   if (o.flat && usesMeshField(layer)) return [{ text: `url("${meshFieldBakeUri(layer, project.canvas)}")`, size: '100% 100%', label: 'Smooth mesh field (baked image)' }];
   const line = (g: GradientParts) => `${g.fn}(${[g.head, ...g.stops].join(', ')})`;
   if (layer.type === 'noise') return [{ text: noiseDataUri(layer.noise), label: 'Grain', size: `${Math.round(layer.noise.tile)}px ${Math.round(layer.noise.tile)}px` }];
@@ -259,6 +262,8 @@ export interface LayeredOptions {
   /** CSS selector of the root element, e.g. `.gradient-canvas`, `#hero`, `[data-gradient="hero"]` */
   rootSel: string;
   names: Names;
+  /** live preview: skip heavy baked images that a canvas paints instead (halftone) */
+  live?: boolean;
   /** print neatly (multi-line stops, comments). The live preview uses compact output. */
   pretty?: boolean; comments?: boolean;
 }
@@ -270,7 +275,7 @@ export function layerCss(layer: GradientLayer, project: GradientProject, o: Laye
   const anim = animationCss(layer, project, key);
   const decls: string[] = [];
   if (bleed > 0) decls.push(`inset: -${r2(bleed * 100, 1)}%`);
-  const items = layerImages(layer, project, { cls: key });
+  const items = layerImages(layer, project, { cls: key, live: o.live });
   const meshCtx = layer.type === 'mesh' ? makeCtx(layer, project, { cls: key }) : null;
   if (layer.type === 'mesh' && layer.mesh.base && !layer.text) decls.push(`background-color: ${layer.mesh.base}`);
   decls.push('contain: layout');
@@ -292,7 +297,11 @@ export function layerCss(layer: GradientLayer, project: GradientProject, o: Laye
   else if (layer.text) decls.push('background-image: none');
   else if (layer.type !== 'mesh' && o.pretty) decls.push(`background-image:\n${items.map((it, i) => `${o.comments && items.length > 1 ? `    /* ${i + 1} · ${it.label} */\n` : ''}    ${it.parts ? formatGradient(it.parts, '    ') : it.text}`).join(',\n')}`);
   else if (layer.type !== 'mesh') decls.push(`background-image: ${items.map(i => i.text).join(', ')}`);
-  if (items[0]?.size) decls.push(`background-size: ${items[0].size}`);
+  if (usesHalftone(layer)) {
+    // the baked SVG is canvas-sized: when a blur makes the layer box larger than the canvas, keep it centred at canvas size
+    const share = r2(100 / s, 3);
+    decls.push(`background-size: ${bleed > 0 ? `${share}% ${share}%` : '100% 100%'}`, 'background-repeat: no-repeat', 'background-position: center');
+  } else if (items[0]?.size) decls.push(`background-size: ${items[0].size}`);
   // smooth mesh field: the layer shows the baked field (what the live canvas will repaint), not the stacked radial points
   if (usesMeshField(layer) && layer.solidColor === undefined) decls.push(...meshFieldBackgroundDecls(layer, project.canvas));
   if (layer.opacity < 1) decls.push(`opacity: ${r2(layer.opacity, 3)}`);
@@ -452,6 +461,12 @@ function flatten(layer: GradientLayer, warnings: string[], flatTexture: boolean)
   if (l.texture.enabled && !flatTexture) warnings.push(`${name}: texture overlay needs layered output`);
   if (l.anim.enabled && l.anim.tracks.length) warnings.push(`${name}: animation needs layered output`);
   if (t.skewX || t.skewY) warnings.push(`${name}: skew needs layered output`);
+  if (usesHalftone(l)) {
+    warnings.push(`${name}: the halftone is exported as a still-frame SVG image (live animation and pointer routes are not part of CSS output)`);
+    if (t.rotate || t.x || t.y || t.scale !== 1 || t.skewX || t.skewY) warnings.push(`${name}: transforming a halftone needs layered output`);
+    l.transform = { x: 0, y: 0, scale: 1, rotate: 0, skewX: 0, skewY: 0 };
+    return l;
+  }
   if (l.type === 'noise') { if (t.rotate || t.x || t.y || t.scale !== 1) warnings.push(`${name}: transforming grain needs layered output`); l.transform = { x: 0, y: 0, scale: 1, rotate: 0, skewX: 0, skewY: 0 }; return l; }
   if (l.type === 'mesh') {
     if (t.rotate) warnings.push(`${name}: rotating a mesh needs layered output`);

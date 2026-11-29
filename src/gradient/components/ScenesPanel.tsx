@@ -25,6 +25,7 @@ export default function ScenesPanel() {
     {scene === 'aurora' && <AuroraPanel />}
     {scene === 'atmosphere' && <AtmospherePanel />}
     {scene === 'mesh' && <MeshBuilder />}
+    {scene === 'halftone' && <p className="hint" data-testid="halftone-studio-hint">This is the classic single-screen halftone. For 38 patterns, CMYK inks, fields, animation and presets, open the <b>Halftone</b> tab.</p>}
     {scene !== 'aurora' && scene !== 'atmosphere' && scene !== 'mesh' && <VisualBuilderPanel id={scene} />}
   </div>;
 }
