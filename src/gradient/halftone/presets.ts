@@ -1,5 +1,6 @@
 import { clone, defaultDoc, hid, inksForMode, normalizeDoc, normalizeLayer, PATTERN_TYPES, SHAPE_TYPES } from './defaults';
 import { mulberry32 } from './math';
+import { UPGRADE_PRESETS } from './presets.upgrade';
 import { PATTERN_INFO, PATTERN_TYPE_DEFAULTS } from './patterns';
 import type { ColorMode, HalftoneDoc, HalftoneLayer, HalftonePreset, InkConfig, PatternType, RampStop, ShapeType, SourceSpec } from './types';
 
@@ -17,7 +18,7 @@ const posterRamp = ramp('#00aeef', '#2e3192', '#ec008c', '#ed1c24', '#fff200', '
 /** a size block for dots that just touch at full tone */
 const size = (max: number, over: Record<string, unknown> = {}) => ({ max, ...over });
 
-export const PRESET_GROUPS = ['Print & Editorial', 'Geometric', 'Organic', 'Radial & Flow', 'Experimental', 'Fields & Gradients', 'Animated'] as const;
+export const PRESET_GROUPS = ['Print & Editorial', 'Geometric', 'Organic', 'Radial & Flow', 'Experimental', 'Fields & Gradients', 'Animated', 'Print', 'Minimal', 'Typography'] as const;
 
 type P = HalftonePreset;
 const preset = (id: string, name: string, group: (typeof PRESET_GROUPS)[number], blurb: string, layer: Record<string, unknown>, paper?: string): P =>
@@ -28,7 +29,7 @@ const lin = (a: string, b: string, angle = 90, extra: Partial<SourceSpec> = {}):
   return { kind: 'linear', ax: 50 - dx, ay: 50 - dy, bx: 50 + dx, by: 50 + dy, ramp: ramp(a, b), ...extra };
 };
 
-export const HALFTONE_PRESETS: P[] = [
+const BASE_PRESETS: P[] = [
   /* ── Print & Editorial ── */
   preset('classic-black', 'Classic Black Halftone', 'Print & Editorial', 'The traditional 45° black screen with area-correct dots.',
     { pattern: { type: 'square', spacingX: 16, rotation: 45 }, mapping: { source: lin('#ffffff', '#0b0b0b', 90, { softness: 0.2 }), size: size(16) } }),
@@ -158,6 +159,9 @@ export const HALFTONE_PRESETS: P[] = [
     { pattern: { type: 'wave', spacingX: 7, spacingY: 12, frequency: 2.5, amplitude: 9, twist: 0.05, rotation: 0 }, shape: { type: 'ellipse', width: 1.6, orientation: 'pattern' }, mapping: { source: lin('#ffffff', '#0a1a33', 80), size: size(9) }, color: { inks: [{ color: '#0a1a33' }] },
       animation: { enabled: true, mode: 'continuous', duration: 8, tracks: [{ target: 'wave', amplitude: 360, frequency: 1 }] } }, '#eaf3ff'),
 ];
+
+/** the original presets first (their order and content are frozen — a golden test pins them), then the techniques added by the upgrade */
+export const HALFTONE_PRESETS: P[] = [...BASE_PRESETS, ...UPGRADE_PRESETS];
 
 /* ───────────── applying presets ───────────── */
 

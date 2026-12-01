@@ -77,8 +77,8 @@ test('max size and spacing are independent controls', () => {
 
 /* ───────────── patterns ───────────── */
 
-test('all 38 pattern types produce finite, mostly in-bounds geometry', () => {
-  assert.equal(PATTERN_TYPES.length, 38);
+test('all 42 pattern types produce finite, mostly in-bounds geometry', () => {
+  assert.equal(PATTERN_TYPES.length, 42);
   for (const type of PATTERN_TYPES) {
     const g = gen(flat(0.6, { type, spacing: 16, max: 14 }));
     const e = ink0(g);
@@ -94,7 +94,7 @@ test('all 38 pattern types produce finite, mostly in-bounds geometry', () => {
 test('different patterns really lay dots out differently', () => {
   const seen = new Set<string>();
   for (const type of PATTERN_TYPES) seen.add(sig(gen(flat(0.6, { type, spacing: 16, max: 14 }))));
-  assert.ok(seen.size >= 30, `only ${seen.size} distinct layouts out of 38 types`);
+  assert.ok(seen.size >= 34, `only ${seen.size} distinct layouts out of 42 types`);
 });
 
 test('seeded randomness is reproducible and the seed changes the result', () => {

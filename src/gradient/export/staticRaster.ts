@@ -1,5 +1,6 @@
 import { EFFECTS, activeEffects } from '../engine/effects';
 import type { GradientProject } from '../engine/model';
+import { usesHalftone } from '../halftone/bridge';
 import { renderProject, type RenderResult } from '../engine/raster';
 import { projectSvg } from '../engine/svg';
 
@@ -30,6 +31,7 @@ export function needsSvgFilters(project: GradientProject): boolean {
   return project.layers.some(layer => layer.visible && (
     layer.text !== undefined || layer.texture.enabled || activeEffects(layer.effects).some(effect => EFFECTS[effect.type].rasterUnsupported)
     || (layer.type === 'mesh' && layer.mesh.points.some(point => activeEffects(point.effects ?? []).some(effect => EFFECTS[effect.type].rasterUnsupported)))
+    || (usesHalftone(layer) && !!layer.halftone?.paper.imageData)
   ));
 }
 

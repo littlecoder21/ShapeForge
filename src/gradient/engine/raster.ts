@@ -229,6 +229,7 @@ export async function exportPng(project: GradientProject, scale = 1): Promise<{ 
   const needsSvgFilters = project.layers.some(layer => layer.visible && (
     layer.text !== undefined || layer.texture.enabled || activeEffects(layer.effects).some(effect => EFFECTS[effect.type].rasterUnsupported)
     || (layer.type === 'mesh' && layer.mesh.points.some(point => activeEffects(point.effects ?? []).some(effect => EFFECTS[effect.type].rasterUnsupported)))
+    || (usesHalftone(layer) && !!layer.halftone?.paper.imageData)
   ));
   let rendered: RenderResult;
   if (needsSvgFilters) {

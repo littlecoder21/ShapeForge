@@ -6,7 +6,7 @@ import { meshFieldBakeUri, meshFieldBackgroundDecls, meshFieldCanvasCss, meshFie
 import { IDENTITY, outputOf, sortedStops, type AnimTrack, type ColorStop, type GradientLayer, type GradientProject } from './model';
 import { noiseDataUri } from './noise';
 import { curveSvgDataUri } from './curve';
-import { BG_ATTRIBUTE, backgroundRootCss } from './backgroundOutput';
+import { BG_ATTRIBUTE, OVERLAY_ATTRIBUTE, backgroundRootCss, overlayRootCss } from './backgroundOutput';
 import { layerMaskPolygon, layerMaskSvgDataUri } from './layerMask';
 import { curveProgress, isShapedTransition, smoothedRamp, stopRgba } from './ramp';
 import { textureDataUri, textureOverlay } from './textures';
@@ -435,6 +435,8 @@ export function layerInnerHtml(l: GradientLayer, project: GradientProject): stri
 export interface LayeredBuildOptions {
   /** Section-background flavour: an out-of-flow box that fills the section it is pasted into (see backgroundOutput.ts). */
   background?: boolean;
+  /** Section-overlay flavour: an out-of-flow box above the section's content. */
+  overlay?: boolean;
 }
 
 export function layeredOutput(project: GradientProject, build: LayeredBuildOptions = {}) {
@@ -444,11 +446,15 @@ export function layeredOutput(project: GradientProject, build: LayeredBuildOptio
   const defs = effectDefs(project, names);
   const anyAnim = visible.some(l => l.anim.enabled && l.anim.tracks.length);
   const rows = [...visible].reverse().map(l => `  <i class="${prefix} ${names.cls(l)}">${layerInnerHtml(l, project)}</i>`);
-  const html = `<div ${root.attr}${build.background ? ` ${BG_ATTRIBUTE}` : ''} aria-hidden="true">\n${rows.join('\n')}${defs ? `\n  <svg width="0" height="0" style="position:absolute"><defs>${defs}</defs></svg>` : ''}\n</div>`;
-  const percentHeightHost = !build.background && out.includeSize && !out.responsive && out.height.unit === '%'
+  const placement = build.background ? ` ${BG_ATTRIBUTE}` : build.overlay ? ` ${OVERLAY_ATTRIBUTE}` : '';
+  const html = `<div ${root.attr}${placement} aria-hidden="true">\n${rows.join('\n')}${defs ? `\n  <svg width="0" height="0" style="position:absolute"><defs>${defs}</defs></svg>` : ''}\n</div>`;
+  const sectionLayer = !!build.background || !!build.overlay;
+  const percentHeightHost = !sectionLayer && out.includeSize && !out.responsive && out.height.unit === '%'
     ? 'html, body { height: 100%; margin: 0; }'
     : '';
-  const rootRules = build.background ? backgroundRootCss(project, root.sel, { comments: out.comments, staged: false, prefix }) : rootCss(project, o);
+  const rootRules = build.background
+    ? backgroundRootCss(project, root.sel, { comments: out.comments, staged: false, prefix })
+    : build.overlay ? overlayRootCss(project, root.sel, { comments: out.comments, staged: false, prefix }) : rootCss(project, o);
   const css = [percentHeightHost, rootRules, ...[...visible].reverse().map(l => layerCss(l, project, o)), ...(anyAnim ? [`${out.comments ? '/* Respect reduced-motion preferences */\n' : ''}@media (prefers-reduced-motion: reduce) {\n  ${root.sel} .${prefix} { animation: none; }\n}`] : [])].filter(Boolean).join('\n\n');
   const script = meshFieldScript(project);
   return { html, css, script, all: `${html}\n\n<style>\n${css.split('\n').map(x => (x ? `  ${x}` : x)).join('\n')}\n</style>${script ? `\n\n<script>\n${script}\n</script>` : ''}` };

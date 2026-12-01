@@ -15,6 +15,7 @@ export const rasterVersion = () => rasterVer;
 export const registerRaster = (key: string, raster: SourceRaster) => { if (rasters.size > 24) rasters.delete(rasters.keys().next().value as string); rasters.set(key, raster); rasterVer++; };
 export const getRaster = (key: string) => rasters.get(key);
 export const hasRaster = (key: string) => rasters.has(key);
+export const paperRasterKey = (imageData: string) => imageData ? `paper:${hashString(imageData)}` : '';
 
 export const isRasterKind = (spec: SourceSpec) => spec.kind === 'image' || spec.kind === 'text' || spec.kind === 'svg';
 /** Registry key of a raster source ('' for procedural kinds). Text depends on the canvas shape, files on their data. */

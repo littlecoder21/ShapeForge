@@ -7,7 +7,7 @@ import { exportDocJson, exportLayerJson, importHalftoneJson, randomizeLayer } fr
 import { PATTERN_INFO } from '../../halftone/patterns';
 import { HALFTONE_CSS_ELEMENT_LIMIT, HALFTONE_SVG_ELEMENT_LIMIT, halftonePng, halftoneSvgFile } from '../../halftone/bridge';
 import { rasterizeMeshLayer } from '../../engine/meshField';
-import { HT_BLENDS, type HalftoneLayer } from '../../halftone/types';
+import { EXPORT_PROFILES, HT_BLENDS, type HalftoneLayer } from '../../halftone/types';
 import { Group, Note, Num, Pick, TextField, Tog, download, opts, type HT } from './kit';
 
 /* ═══════════ Layers section ═══════════ */
@@ -118,6 +118,8 @@ export function AdvancedSection({ ht }: { ht: HT }) {
       <Num label="Max displacement" value={a.maxDisplace} min={0} max={10} step={0.05} def={1.5} onChange={maxDisplace => patch('advanced', { maxDisplace })} hint="How far fields and modulation may push a dot, in grid cells." />
       <Tog label="Cull dots outside the canvas" checked={a.cull} onChange={cull => patch('advanced', { cull })} />
       <Tog label="Anti-aliasing" checked={a.antialias} onChange={antialias => patch('advanced', { antialias })} />
+      <Tog label="Adaptive quality while editing" checked={a.adaptiveQuality} onChange={adaptiveQuality => patch('advanced', { adaptiveQuality })} />
+      <Note>Adaptive quality previews this layer with a reduced dot budget and simpler outlines while you drag or animate, then refines when you stop. Turn it off to always preview at full quality. Exports are never reduced.</Note>
       <Seg value={doc.quality} onChange={quality => editDoc(d => ({ ...d, quality }))} label="Preview quality" options={[{ id: 'auto', label: 'Auto' }, { id: 'draft', label: 'Draft' }, { id: 'full', label: 'Full' }]} />
       <Note>Auto previews at a reduced dot budget while you edit or animate, then refines when you stop. Exports always use full quality.</Note>
       {stats.capped && <Note tone="warn">The dot cap was reached — the pattern was coarsened. Raise “Maximum dots” or increase the spacing.</Note>}
@@ -129,6 +131,12 @@ export function AdvancedSection({ ht }: { ht: HT }) {
       <Num label="Project seed" value={doc.seed} min={0} max={99999} step={1} def={7} onChange={seed => editDoc(d => ({ ...d, seed }), 'ht:seed')} />
       <button type="button" className="btn small" onClick={() => editDoc(d => ({ ...d, seed: Math.floor(Math.random() * 99999) }))}><Shuffle />New random seed</button>
       <Note>The same seed always gives the same dots, in the preview and in every export.</Note>
+    </Group>
+
+    <Group title="SVG export profile" hint={sub.name}>
+      <Pick label="Profile" value={a.exportProfile} options={EXPORT_PROFILES.map(e => ({ id: e.id, label: e.label }))} onChange={exportProfile => patch('advanced', { exportProfile })} />
+      <Note>{EXPORT_PROFILES.find(e => e.id === a.exportProfile)?.blurb}</Note>
+      <Note>Compact quantises dot sizes in ~20 % steps and writes 1-decimal coordinates; Maximum detail keeps every dot exactly. Pick per layer — each layer exports with its own profile.</Note>
     </Group>
 
     <Group title="Export image">

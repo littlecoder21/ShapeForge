@@ -1,7 +1,12 @@
 import { resolveAnimation } from './animation';
 import { createFieldEvaluator, evalModulation, newFieldResult, newModResult, type FieldEvaluator } from './fields';
+import { composePoints, composeSources, withInfill } from './compose';
+import { createDensityEngine } from './density';
+import { createGate } from './masks';
 import { buildRampLut, clamp, DEG, evalCurve, fbm, fract, hash1, hexToRgb, isIdentityCurve, lerp, luminance, rotateHue, smoothstep, TAU } from './math';
-import { generatePoints, PATTERN_INFO } from './patterns';
+import { PATTERN_INFO, type PointSet } from './patterns';
+import { createRegionField, neutralRegion } from './regions';
+import { createWarp } from './warp';
 import { createSampler, rasterVersion, type Sampler, type SourceRaster } from './sources';
 import type { HalftoneDoc, HalftoneLayer, HTBlend, InkConfig, PatternConfig, Route, ShapeType, ToneConfig } from './types';
 
@@ -30,6 +35,8 @@ export interface ElementSet {
   flow: Float32Array;
   /** per-element colour (r,g,b), or null when the whole ink is one colour */
   rgb: Uint8Array | null;
+  /** directional scaling: multiplier of the shape's width along its own x axis (1 = none), or null when no element is stretched */
+  stretch: Float32Array | null;
 }
 export interface InkGeometry {
   ink: InkConfig; color: string; blend: HTBlend; opacity: number;
@@ -49,6 +56,8 @@ export interface LayerGeometry {
   /** print effects, px */
   bleed: number; spread: number; overprint: boolean; printMode: 'print' | 'artistic';
   warnings: string[];
+  /** generated at reduced quality (draft budget) */
+  draft: boolean;
 }
 
 export interface TrailPathPoint { x: number; y: number; age: number }
@@ -102,6 +111,19 @@ export function channelValue(ink: Pick<InkConfig, 'channel' | 'weights'>, r: num
 }
 
 const tri = (t: number) => { const f = fract(t); return f < 0.5 ? f * 2 : 2 - f * 2; };
+/** turn angle `a` toward `b` by t along the shorter way round */
+const lerpAngle = (a: number, b: number, t: number) => { let d = (b - a) % TAU; if (d > Math.PI) d -= TAU; else if (d < -Math.PI) d += TAU; return a + d * t; };
+
+/* ───────────── point-set cache: the layout stage ─────────────
+ * Where the dots go depends on the pattern, the warp, the composition and — only for tone-following patterns — the source.
+ * It does NOT depend on colour, shape, size, mapping curves, density control or pointer. Caching this stage means those edits
+ * (the vast majority while designing) never rebuild the layout. The key lists everything the layout reads; a dependency
+ * that is irrelevant for a given pattern is left out only when the code that reads it is provably not reached. */
+const pointCache = new Map<string, PointSet>();
+const POINT_CACHE_LIMIT = 12;
+/** how often the layout stage was rebuilt vs reused (read by the tests, and handy when tuning performance) */
+export const pointCacheStats = { builds: 0, hits: 0 };
+function stableJson(v: unknown): string { return JSON.stringify(v, (k, x) => (k === 'imageData' ? (typeof x === 'string' ? x.length : 0) : x)); }
 
 /* ───────────── per-layer generation ───────────── */
 
@@ -116,7 +138,8 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
   const misalign = printing ? Math.max(color.misalign, 0.5) : color.misalign;
   const gain = printing ? Math.max(color.gain, 0.06) : color.gain;
   const bleed = printing ? Math.max(color.bleed, 0.3) : color.bleed;
-  const budget = Math.max(500, Math.floor(adv.maxElements * (opts.draft ? 0.4 : 1)));
+  const draftMode = !!opts.draft && adv.adaptiveQuality;      // adaptive quality: only layers that opted in drop to the draft budget while editing
+  const budget = Math.max(500, Math.floor(adv.maxElements * (draftMode ? 0.4 : 1)));
 
   const fieldEval: FieldEvaluator = createFieldEvaluator(layer.fields, W, H, time);
   const layerSampler = createSampler(layer.mapping.source, W, H, { scrollX: extras.scrollX, scrollY: extras.scrollY, raster: opts.sourceRaster });
@@ -143,6 +166,23 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
   const moveRoutes = routes.filter(r => r.target === 'position');
   const otherRoutes = routes.filter(r => r.target !== 'position');
   const modTargets = new Set(['size', 'spacing', 'rotation', 'position', 'opacity', 'shape', 'color', 'density', 'deformation']);
+
+  // ── upgrade stages: regions (per-position overrides), the warp stack, shape behaviour ──
+  const regionField = createRegionField(layer.regions, W, H);
+  const rv = neutralRegion(), rvWarp = neutralRegion();
+  const warpStrength = regionField?.touches.warp ? (x: number, y: number) => { regionField.at(x, y, rvWarp); return rvWarp.warpInfluence; } : null;
+  const warp = createWarp(layer.warp, layer.fields, W, H, time, { strengthAt: warpStrength });
+  const composeSrcs = composeSources(layer.compose, layer.regions);
+  const includeBase = layer.compose.enabled ? layer.compose.includeBase || composeSrcs.length === 0 : true;
+  const beh = shape.behavior;
+  const behGate = createGate(beh.influence, W, H);
+  const behOn = beh.align !== 'none' || beh.stretchEnabled || beh.spatialAmount > 0 || beh.irregularity > 0 || beh.distribution !== 'random';
+  const gradAngle = (x: number, y: number, pitch: number, fallback: number, sampler: (px: number, py: number) => number): number => {
+    const e = Math.max(1.5, pitch * 0.5), gx = sampler(x + e, y) - sampler(x - e, y), gy = sampler(x, y + e) - sampler(x, y - e);
+    return Math.abs(gx) + Math.abs(gy) > 1e-5 ? Math.atan2(gy, gx) : fallback;
+  };
+  const flowAngle = (x: number, y: number, fallback: number): number => { const v = fieldEval.vectorAt(x, y); return Math.hypot(v[0], v[1]) > 1e-6 ? Math.atan2(v[1], v[0]) : fallback; };
+  const spOut = new Float64Array(2);
 
   // pattern frequency is modulated once per layer (it changes the lattice, not individual elements)
   let freqMod = 0;
@@ -193,11 +233,38 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
       return mapTone(channelValue(ink, tmpCol[0], tmpCol[1], tmpCol[2], tmpCol[3]), tone, inkAdj);
     };
 
-    const points = generatePoints(pat, {
-      W, H, maxElements: Math.max(300, Math.floor(budget / Math.max(1, enabledInks.length))),
-      weight: info.usesTone ? (pat.invert ? (x: number, y: number) => 1 - toneAt(x, y) : toneAt) : undefined,
-      flow: fieldEval.enabled ? (x: number, y: number) => fieldEval.vectorAt(x, y) : undefined,
+    const density = createDensityEngine(layer.density, {
+      W, H, tone: toneAt,
+      field: fieldEval.enabled ? (x, y) => { const v = fieldEval.vectorAt(x, y); return Math.min(1, Math.hypot(v[0], v[1])); } : undefined,
     });
+    const share = Math.max(300, Math.floor(budget / Math.max(1, enabledInks.length)));
+    const usesToneAny = !!info.usesTone || composeSrcs.some(c => PATTERN_INFO[c.type].usesTone);
+    const needsFlow = pat.type === 'vector-field' || composeSrcs.some(c => c.type === 'vector-field');
+    const ctx = {
+      W, H, maxElements: share,
+      weight: usesToneAny ? (pat.invert ? (x: number, y: number) => 1 - toneAt(x, y) : toneAt) : undefined,
+      flow: fieldEval.enabled ? (x: number, y: number) => fieldEval.vectorAt(x, y) : undefined,
+      warp,
+    };
+    const build = (c: PatternConfig, maxEl: number): PointSet => composePoints(c, composeSrcs, includeBase, layer.compose.tolerance, { ...ctx, maxElements: maxEl });
+    const boost = !!density?.canBoost;
+    const { density: _d, sizeJitter: _s, rotationJitter: _r, ...patKey } = pat;
+    const toneKey = usesToneAny ? [layer.mapping.source, tone, ink.channel, ink.weights, ink.source, ink.contrast, ink.gamma, ink.threshold, ink.curve, opts.sourceKey ?? '', extras.scrollX, extras.scrollY, rasterVersion()] : 0;
+    const pointsKey = stableJson([
+      patKey, composeSrcs, includeBase, layer.compose.tolerance, W, H, share, boost, toneKey,
+      warp ? [layer.warp, warpStrength ? layer.regions.map(r => [r.enabled, r.zone, r.warpInfluence, r.blend]) : 0, layer.warp.items.some(i => i.type === 'field') ? [layer.fields, time] : 0] : 0,
+      needsFlow ? [layer.fields, time] : 0,
+    ]);
+    let points = pointCache.get(pointsKey);
+    if (points) { pointCacheStats.hits++; pointCache.delete(pointsKey); pointCache.set(pointsKey, points); }
+    else {
+      pointCacheStats.builds++;
+      points = build(pat, share);
+      // density above 1 asks for more dots than the lattice has: add a finer infill set (the same pattern at half spacing)
+      if (boost) points = withInfill(points, build({ ...pat, spacingX: pat.spacingX / 2, spacingY: pat.spacingY / 2, seed: pat.seed + 5, minDistance: 0 }, Math.max(300, Math.floor(share * 0.7))));
+      pointCache.set(pointsKey, points);
+      if (pointCache.size > POINT_CACHE_LIMIT) pointCache.delete(pointCache.keys().next().value as string);
+    }
     if (points.capped) capped = true;
     inflate = Math.max(inflate, points.inflate);
 
@@ -205,6 +272,7 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
     const el: ElementSet = {
       n: 0, x: new Float32Array(n), y: new Float32Array(n), size: new Float32Array(n), rot: new Float32Array(n), opacity: new Float32Array(n), morph: new Float32Array(n),
       shape: new Uint8Array(n), rand: new Float32Array(n), def: new Float32Array(n), flow: new Float32Array(n), rgb: null,
+      stretch: beh.stretchEnabled ? new Float32Array(n).fill(1) : null,
     };
     const shapes: ShapeType[] = [ink.shapeType || shape.type, ...shape.variationShapes.slice(0, 6)];
     const altCount = shapes.length - 1;
@@ -216,6 +284,8 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
     const biasOn = layer.pattern.bias !== 0 && !info.usesTone;
     const earlyCull = !dynDensity;
     const sizeMulTotal = sizeCfg.multiplier * ink.sizeMul;
+    const infillFrom = points.infill ?? n;
+    const densityStage = !!density || !!regionField?.touches.density;
 
     let k = 0;
     for (let i = 0; i < n; i++) {
@@ -225,12 +295,19 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
       // density culling: a stable random rank per element decides which survive, so density is smooth and reproducible
       let keep = baseKeep;
       if (biasOn) { const dn = clamp(Math.hypot(x0 - ox0, y0 - oy0) / originR); keep *= layer.pattern.bias > 0 ? 1 - layer.pattern.bias * dn : 1 + layer.pattern.bias * (1 - dn); }
+      if (regionField) regionField.at(x0, y0, rv);
+      if (densityStage) {
+        if (density) keep = density.at(x0, y0, keep, h2);
+        if (regionField) keep *= rv.density;
+        keep = i >= infillFrom ? clamp(keep - 1) : Math.min(keep, 1);
+      } else if (i >= infillFrom) continue;
       if (earlyCull && rank >= keep) continue;
 
       // fields + modulation + position routes (displacement happens before the source is sampled)
       if (fieldEval.enabled) fieldEval.eval(x0, y0, pitch, fr);
       if (modsOn) evalModulation(layer.modulation, x0, y0, W, H, time, ox0, oy0, fieldEval, mr, modTargets);
       let dx = fr.px, dy = fr.py;
+      if (density?.spacingAt) { density.spacingAt(x0, y0, pitch, spOut); dx += spOut[0]; dy += spOut[1]; }
       if (fr.distort > 0) { dx += (h2 - 0.5) * 2 * fr.distort * pitch; dy += (h3 - 0.5) * 2 * fr.distort * pitch; }
       if (mr.position) { dx += mr.dirX * mr.position * pitch * 2; dy += mr.dirY * mr.position * pitch * 2; }
       if (mr.spacing) { dx += (x0 - ox0) * mr.spacing * 0.2; dy += (y0 - oy0) * mr.spacing * 0.2; }
@@ -295,7 +372,8 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
       // tonal mapping at the element's actual position
       sampler.color(x, y, col);
       const rr = col[0], gg = col[1], bb = col[2];
-      const t = mapTone(channelValue(ink, rr, gg, bb, col[3]), tone, inkAdj);
+      let t = mapTone(channelValue(ink, rr, gg, bb, col[3]), tone, inkAdj);
+      if (regionField && rv.tone) t = clamp(t + rv.tone);
       routeCtx.t = t; routeCtx.h = h2; routeCtx.u = points.u[i];
 
       // routes (source → target)
@@ -327,6 +405,12 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
         const kk = keep * clamp(1 + fr.density) * clamp(1 + mr.density, 0, 2) * routeDensity;
         if (rank >= kk) continue;
       }
+
+      // shape behaviour: gate (zone influence) and the smooth noise it shares
+      const bg = behOn && behGate ? behGate(x, y) : 1;
+      const bn = beh.spatialAmount > 0 ? fbm(x / beh.spatialScale + 11.1, y / beh.spatialScale + 3.3, baseSeed + 47, 3) : 0.5;
+      let stretchK = 1;
+      if (beh.stretchEnabled) stretchK = clamp(1 + beh.stretchAmount * (1 + beh.stretchTone * (t * 2 - 1)) * bg, 1 / beh.stretchMax, beh.stretchMax);
 
       // size signal: which quantity drives the dot size
       let s = t;
@@ -372,8 +456,11 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
       if (sizeCfg.variation > 0) d *= 1 + (h3 * 2 - 1) * sizeCfg.variation;
       if (layer.pattern.sizeJitter > 0) d *= 1 + (h2 * 2 - 1) * layer.pattern.sizeJitter;
       d *= Math.max(0, 1 + fr.size) * Math.max(0, 1 + mr.size) * Math.max(0, 1 + routeSize);
+      if (regionField) { d *= rv.dotSize; if (rv.variation > 0) d *= 1 + (h3 * 2 - 1) * rv.variation; }
+      if (density?.sizeAt) d *= density.sizeAt(x0, y0);
+      if (beh.spatialAmount > 0) d *= Math.max(0, 1 + (bn * 2 - 1) * beh.spatialAmount * beh.spatialSize * bg);
       if (color.spread > 0) d *= 1 + color.spread * 0.18;
-      if (!sizeCfg.allowOverlap) d = Math.min(d, pitch / maxExtent);
+      if (!sizeCfg.allowOverlap) d = Math.min(d, pitch / (maxExtent * Math.max(1, stretchK)));
       if (d * maxExtent < 0.25) continue;
 
       // rotation
@@ -384,25 +471,58 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
         case 'radial': rot += Math.atan2(y - oy0, x - ox0); break;
         case 'tangent': rot += Math.atan2(y - oy0, x - ox0) + Math.PI / 2; break;
         case 'random': rot += rank * TAU; break;
+        case 'flow': rot += flowAngle(x, y, points.ang[i]); break;
+        case 'gradient': rot += gradAngle(x, y, pitch, points.ang[i], toneAt); break;
+        case 'noise': rot += (fbm(x / beh.alignScale + 5.3, y / beh.alignScale + 1.7, baseSeed + 41, 3) * 2 - 1) * Math.PI; break;
+        case 'alternate': rot += (Math.floor(x / pitch) + Math.floor(y / pitch)) & 1 ? Math.PI / 2 : 0; break;
         case 'fixed': break;
       }
       rot += ink.rotation * DEG + layer.pattern.rotationJitter * DEG * (h2 * 2 - 1) + fr.rot + mr.rotation * Math.PI + routeRot;
+      if (behOn) {
+        if (beh.align !== 'none' && beh.alignAmount > 0 && bg > 0) {
+          const target = beh.align === 'flow' ? flowAngle(x, y, rot) : beh.align === 'gradient' ? gradAngle(x, y, pitch, rot, toneAt) : (fbm(x / beh.alignScale + 5.3, y / beh.alignScale + 1.7, baseSeed + 43, 3) * 2 - 1) * Math.PI;
+          rot = lerpAngle(rot, target + beh.alignOffset * DEG, beh.alignAmount * bg);
+        }
+        if (beh.spatialAmount > 0) rot += (fbm(x / beh.spatialScale + 29.4, y / beh.spatialScale + 17.2, baseSeed + 53, 3) * 2 - 1) * Math.PI * beh.spatialAmount * beh.spatialRotation * bg;
+        if (beh.stretchEnabled && beh.stretchAxis !== 'orientation' && bg > 0) {
+          const axis = beh.stretchAxis === 'flow' ? flowAngle(x, y, rot) : beh.stretchAxis === 'gradient' ? gradAngle(x, y, pitch, rot, toneAt)
+            : beh.stretchAxis === 'radial' ? Math.atan2(y - oy0, x - ox0) : beh.stretchAxis === 'tangent' ? Math.atan2(y - oy0, x - ox0) + Math.PI / 2 : beh.stretchAngle * DEG;
+          rot = axis + shape.rotation * DEG;
+        }
+      }
 
       // shape variation + morph
       let shapeIdx = 0;
-      if (shape.variation > 0 && altCount > 0 && hash1(i, baseSeed + 77) < shape.variation) shapeIdx = 1 + Math.floor(hash1(i, baseSeed + 78) * altCount) % altCount;
+      if (shape.variation > 0 && altCount > 0 && hash1(i, baseSeed + 77) < shape.variation) {
+        let pick: number;
+        switch (beh.distribution) {
+          case 'sequence': pick = i; break;
+          case 'noise': pick = Math.floor(fbm(x / beh.distributionScale + 7.7, y / beh.distributionScale + 2.2, baseSeed + 59, 3) * altCount); break;
+          case 'radial': pick = Math.floor(Math.hypot(x - ox0, y - oy0) / beh.distributionScale); break;
+          case 'tone': pick = Math.floor(clamp(t, 0, 0.9999) * altCount); break;
+          case 'checker': pick = Math.abs(Math.floor(x / beh.distributionScale) + Math.floor(y / beh.distributionScale)); break;
+          default: pick = Math.floor(hash1(i, baseSeed + 78) * altCount);
+        }
+        shapeIdx = 1 + pick % altCount;
+      }
       let morph = 0;
       const mo = shape.morph;
       if (mo.enabled) {
-        const drive = mo.drive === 'tone' ? t : mo.drive === 'random' ? h3 : mo.drive === 'radial' ? clamp(Math.hypot(x - ox0, y - oy0) / originR) : mo.drive === 'index' ? points.u[i] : 1;
+        const drive = mo.drive === 'tone' ? t : mo.drive === 'random' ? h3 : mo.drive === 'radial' ? clamp(Math.hypot(x - ox0, y - oy0) / originR) : mo.drive === 'index' ? points.u[i]
+          : mo.drive === 'field' ? fieldEval.scalarOf('', x, y) : mo.drive === 'noise' ? fbm(x / 240 + 9.1, y / 240 + 4.4, baseSeed + 61, 3)
+          : mo.drive === 'linear' ? clamp(((x - W / 2) * sca + (y - H / 2) * ssa) / sLen + 0.5) : mo.drive === 'distance' ? clamp(Math.min(x, W - x, y, H - y) / (minSide / 2)) : 1;
         morph = evalCurve(mo.curve, clamp(mo.amount * drive + (h2 * 2 - 1) * mo.variation * 0.5));
       }
       morph = clamp(morph + fr.shape + mr.shape + routeMorph);
 
       // deformation strength
-      const def = implicitDeform
+      let def = implicitDeform
         ? Math.max(0, fr.deform + mr.deformation + routeDeform)
         : Math.max(0, 1 + fr.deform) * Math.max(0, 1 + mr.deformation) * Math.max(0, 1 + routeDeform);
+      if (beh.irregularity > 0) {
+        const irr = fbm(x / beh.irregularityScale + 13.7, y / beh.irregularityScale + 8.1, baseSeed + 67, 3) * beh.irregularity * bg;
+        def = implicitDeform ? def + irr : def * (1 + (irr * 2 - beh.irregularity * bg));
+      }
 
       // colour
       let cr = inkRgb[0], cg = inkRgb[1], cb = inkRgb[2];
@@ -416,11 +536,13 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
       }
 
       const pointerOpacity = pointerEffect.style === 'spotlight' ? 1 - pointerEffect.strength * (1 - pointerInfluence) : 1;
-      const op = vis * clamp(1 + fr.opacity) * clamp(1 + mr.opacity) * routeOpacity * pointerOpacity;
+      let op = vis * clamp(1 + fr.opacity) * clamp(1 + mr.opacity) * routeOpacity * pointerOpacity;
+      if (regionField && rv.opacity !== 1) op *= rv.opacity;
       if (op < 0.01) continue;
 
       el.x[k] = x; el.y[k] = y; el.size[k] = d; el.rot[k] = rot; el.opacity[k] = clamp(op); el.morph[k] = morph;
       el.shape[k] = shapeIdx; el.rand[k] = h3; el.def[k] = def; el.flow[k] = points.ang[i];
+      if (el.stretch) el.stretch[k] = stretchK;
       if (rgb) { rgb[k * 3] = cr; rgb[k * 3 + 1] = cg; rgb[k * 3 + 2] = cb; }
       k++;
       if (k >= adv.maxElements) break;
@@ -434,14 +556,16 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
   });
 
   if (capped) warnings.push(inflate > 1.01 ? `Spacing widened ×${inflate.toFixed(2)} to stay under ${adv.maxElements.toLocaleString()} elements` : `Element cap of ${adv.maxElements.toLocaleString()} reached`);
-  return { id: layer.id, name: layer.name, W, H, layer, opacity: layer.opacity, blend: layer.blend, inks, count: total, capped, inflate, bleed, spread: color.spread, overprint: color.overprint, printMode: color.printMode, warnings };
+  return { id: layer.id, name: layer.name, W, H, layer, opacity: layer.opacity, blend: layer.blend, inks, count: total, capped, inflate, bleed, spread: color.spread, overprint: color.overprint, printMode: color.printMode, warnings, draft: draftMode};
 }
 
 /* ───────────── document-level generation with a small cache ───────────── */
 
 const cache = new Map<string, LayerGeometry>();
-/** properties that never change the geometry, so editing them reuses the cached elements */
-const STRIP = new Set(['visible', 'locked', 'solo', 'group', 'name', 'opacity', 'blend']);
+/** layer-level properties that never change the geometry, so editing them reuses the cached elements */
+const CHEAP_LAYER = new Set(['visible', 'locked', 'solo', 'group', 'name', 'opacity', 'blend']);
+/** per-ink properties that are copied from the live layer onto cached geometry (see `liveInks`) */
+const CHEAP_INK = new Set(['name', 'opacity', 'blend']);
 
 export function isTimeDependent(layer: HalftoneLayer): boolean {
   return (layer.animation.enabled && layer.animation.tracks.some(t => t.enabled)) || layer.modulation.some(m => m.enabled && m.speed !== 0) || layer.fields.some(f => f.enabled && f.speed !== 0)
@@ -449,10 +573,29 @@ export function isTimeDependent(layer: HalftoneLayer): boolean {
 }
 const usesPointer = (layer: HalftoneLayer) => layer.pointerEffect.style !== 'none' || layer.mapping.routes.some(r => r.enabled && r.source === 'pointer');
 
+/** The cache key of a layer. The "cheap" properties are skipped ONLY at the level where they are cheap: a layer's own
+ *  opacity / blend / name, and an ink's. (Matching by property name alone would also skip region, warp or ink-source
+ *  properties that happen to share those names, and hand back stale geometry.) */
 function layerKey(layer: HalftoneLayer, doc: HalftoneDoc, o: GenerateOptions): string {
-  const json = JSON.stringify(layer, (k, v) => (STRIP.has(k) && typeof v !== 'object' ? undefined : k === 'imageData' ? (typeof v === 'string' ? v.length : 0) : v));
+  const inks = new Set<unknown>(layer.color.inks);
+  const json = JSON.stringify(layer, function (this: unknown, k, v) {
+    if (typeof v !== 'object' && (this === layer ? CHEAP_LAYER.has(k) : inks.has(this) && CHEAP_INK.has(k))) return undefined;
+    return k === 'imageData' ? (typeof v === 'string' ? v.length : 0) : v;
+  });
   const trailKey = layer.pointerEffect.style === 'trailfx' ? o.trailKey ?? 0 : '';
   return `${json}|${doc.seed}|${o.W}x${o.H}|${isTimeDependent(layer) ? o.time.toFixed(3) : 0}|${usesPointer(layer) ? `${o.pointer.x.toFixed(1)},${o.pointer.y.toFixed(1)}` : ''}|${trailKey}|${o.sourceKey ?? ''}|${o.draft ? 1 : 0}|${rasterVersion()}`;
+}
+
+/** cached geometry carries the ink opacity / blend it was generated with; those are applied from the live layer instead */
+function liveInks(g: LayerGeometry, layer: HalftoneLayer): LayerGeometry {
+  let changed = false;
+  const inks = g.inks.map(ig => {
+    const live = layer.color.inks.find(i => i.id === ig.ink.id);
+    if (!live || (live.opacity === ig.opacity && live.blend === ig.blend && live.name === ig.ink.name)) return ig;
+    changed = true;
+    return { ...ig, ink: { ...ig.ink, name: live.name, opacity: live.opacity, blend: live.blend }, opacity: live.opacity, blend: live.blend };
+  });
+  return changed ? { ...g, inks } : g;
 }
 
 /** Layers that should be drawn, honouring solo. */
@@ -473,8 +616,9 @@ export function generateDoc(doc: HalftoneDoc, opts: GenerateOptions): LayerGeome
       if (cache.size > 24) cache.delete(cache.keys().next().value as string);
     }
     // cheap per-layer properties come from the live layer, so changing opacity / blend / name never regenerates geometry
-    out.push(g.opacity === layer.opacity && g.blend === layer.blend && g.name === layer.name && g.id === layer.id ? g : { ...g, opacity: layer.opacity, blend: layer.blend, name: layer.name, id: layer.id });
+    const cheap = g.opacity === layer.opacity && g.blend === layer.blend && g.name === layer.name && g.id === layer.id ? g : { ...g, opacity: layer.opacity, blend: layer.blend, name: layer.name, id: layer.id };
+    out.push(liveInks(cheap, layer));
   }
   return out;
 }
-export const clearHalftoneCache = () => cache.clear();
+export const clearHalftoneCache = () => { cache.clear(); pointCache.clear(); };

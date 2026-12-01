@@ -1,14 +1,14 @@
 import { interactiveExports } from '../../interactive/export';
 import { buildTrailFxJson, buildTrailFxRuntime } from '../interactive/trailfx/exportStandalone';
 import { layeredOutput, selectorFor } from './css';
-import { backgroundHostCss, backgroundProject, sanitizeHostSelector } from './backgroundOutput';
+import { backgroundHostCss, backgroundProject, overlayHostCss, overlayProject, sanitizeHostSelector } from './backgroundOutput';
 import type { GradientProject } from './model';
 import { outputOf } from './model';
 import { stagedLayeredOutput, usesScaledStage } from './stageOutput';
 import { ZipWriter } from '../export/zip';
 
 export type WebsiteTag = 'section' | 'div' | 'article' | 'header' | 'main' | 'aside' | 'figure';
-export type CodeExportMode = 'custom' | 'website' | 'background';
+export type CodeExportMode = 'custom' | 'website' | 'background' | 'overlay';
 
 export interface CodeExportPackage {
   html: string;
@@ -164,6 +164,25 @@ ${hostSelector ? `- Your own selector \`${hostSelector}\` gets the same zero-spe
 ${includesTrailFx ? '- Trail FX listens to the page pointer and draws inside the gradient box, so it works even though your content sits on top.\n' : ''}`;
 }
 
+function makeOverlayReadme(names: WebsiteExportFileNames, rootSelector: string, hasScript: boolean, hostSelector: string): string {
+  return `# ShapeForge section overlay
+
+The gradient is a transparent overlay for a section that already exists on your site. It is absolutely positioned above the section's content, takes no space and does not intercept pointer events.
+
+## Install
+
+1. Paste \`${names.html}\` inside the section (the first child is recommended).
+2. Append \`${names.css}\` to your stylesheet.
+3. ${hasScript ? `Keep the \`<script src="${names.javascript}" defer>\` line; it keeps the overlay at the exact scale and quality of the ShapeForge preview.` : 'This overlay needs no JavaScript.'}
+
+The section must be positioned; the generated zero-specificity rule supplies \`position: relative; isolation: isolate\` when needed. ${hostSelector ? `The selector \`${hostSelector}\` is also covered for browsers without \`:has()\`.` : 'If your browser does not support :has(), set the section selector in ShapeForge or add those two CSS properties yourself.'}
+
+## Stacking
+
+The overlay uses \`z-index: 1\` so textures and halftones appear above the section content. It is inert (\`pointer-events: none\`) and does not change the section's layout.
+`;
+}
+
 /** A small self-contained page that shows the fragment as the first child of a hero, so it can be checked in a browser. */
 function makeBackgroundDemo(title: string, fragment: string, css: string, javascript: string): string {
   const demo = `body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #fff; background: #0b0d12; }
@@ -200,6 +219,41 @@ ${fragment.split('\n').map(line => (line ? `  ${line}` : line)).join('\n')}
 `;
 }
 
+function makeOverlayDemo(title: string, fragment: string, css: string, javascript: string): string {
+  const demo = `body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #fff; background: #0b0d12; }
+.demo-hero { position: relative; isolation: isolate; overflow: hidden; padding: clamp(72px, 12vw, 160px) 24px; min-height: 72vh; display: grid; align-content: center; justify-items: center; gap: 18px; text-align: center; border-radius: 0 0 36px 36px; background: linear-gradient(135deg, #25304a, #11151e); }
+.demo-hero h1 { margin: 0; font-size: clamp(2rem, 6vw, 4.5rem); line-height: 1.05; }
+.demo-hero p { margin: 0; max-width: 46ch; font-size: 1.125rem; }
+.demo-hero a { padding: 12px 22px; border-radius: 999px; background: #fff; color: #111; text-decoration: none; font-weight: 600; }
+.demo-main { padding: 64px 24px; max-width: 720px; margin: 0 auto; line-height: 1.6; color: #c9ced8; }`;
+  const script = javascript ? `\n<script>\n${inlineSafe(javascript, 'script')}\n</script>` : '';
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escapeHtml(title)} · section overlay demo</title>
+  <style>
+${inlineSafe(demo, 'style')}
+
+${inlineSafe(css, 'style')}
+  </style>
+</head>
+<body>
+<section class="demo-hero">
+${fragment.split('\n').map(line => (line ? `  ${line}` : line)).join('\n')}
+  <h1>Your section, with a transparent overlay</h1>
+  <p>The overlay sits above the section content without changing its layout or capturing pointer events.</p>
+  <a href="#main">Call to action</a>
+</section>
+<main class="demo-main" id="main">
+  <p>This content is outside the overlay section.</p>
+</main>${script}
+</body>
+</html>
+`;
+}
+
 export function buildCodeExportPackage(project: GradientProject, options: {
   mode?: CodeExportMode;
   tag?: WebsiteTag;
@@ -210,30 +264,32 @@ export function buildCodeExportPackage(project: GradientProject, options: {
 } = {}): CodeExportPackage {
   const mode = options.mode ?? 'custom';
   const background = mode === 'background';
-  const websiteFileNames: WebsiteExportFileNames | null = mode === 'website' || background
+  const overlay = mode === 'overlay';
+  const sectionLayer = background || overlay;
+  const websiteFileNames: WebsiteExportFileNames | null = mode === 'website' || sectionLayer
     ? {
-      html: resolveWebsiteFileName(options.websiteFileNames?.html, background ? 'gradient-background.html' : 'snippet.html', 'html'),
-      css: resolveWebsiteFileName(options.websiteFileNames?.css, background ? 'gradient-background.css' : 'styles.css', 'css'),
-      javascript: resolveWebsiteFileName(options.websiteFileNames?.javascript, background ? 'gradient-background.js' : 'script.js', 'js'),
+      html: resolveWebsiteFileName(options.websiteFileNames?.html, background ? 'gradient-background.html' : overlay ? 'gradient-overlay.html' : 'snippet.html', 'html'),
+      css: resolveWebsiteFileName(options.websiteFileNames?.css, background ? 'gradient-background.css' : overlay ? 'gradient-overlay.css' : 'styles.css', 'css'),
+      javascript: resolveWebsiteFileName(options.websiteFileNames?.javascript, background ? 'gradient-background.js' : overlay ? 'gradient-overlay.js' : 'script.js', 'js'),
       effectJson: resolveWebsiteFileName(options.websiteFileNames?.effectJson, 'effect.json', 'json'),
     }
     : null;
-  // a section background gets namespaced class names, so nothing it adds can collide with the host site's own CSS
-  const source = background ? backgroundProject(project) : project;
+  // Section exports get namespaced classes so they can coexist with the host site's own CSS.
+  const source = background ? backgroundProject(project) : overlay ? overlayProject(project) : project;
   const rootSelector = selectorFor(source).sel;
-  const hostSelector = background ? sanitizeHostSelector(options.hostSelector) : '';
+  const hostSelector = sectionLayer ? sanitizeHostSelector(options.hostSelector) : '';
   const visibleShader = !!project.shader?.enabled && project.layers.some(layer => layer.visible && layer.shader?.enabled);
   const activeTrailFx = !!options.includeTrailFx && !!project.shader?.trailFx?.enabled;
-  // a section background may be pasted into several sections, so its shader runtime serves every instance of the root
-  const rootExpression = background
+  // A section layer may be pasted into several sections, so its runtime serves every matching instance.
+  const rootExpression = sectionLayer
     ? `({ querySelectorAll: function (query) { var found = []; document.querySelectorAll(${JSON.stringify(rootSelector)}).forEach(function (root) { root.querySelectorAll(query).forEach(function (node) { found.push(node); }); }); return found; } })`
     : `document.querySelector(${JSON.stringify(rootSelector)})`;
-  const interactive = visibleShader ? interactiveExports(source, rootExpression, { background }) : null;
+  const interactive = visibleShader ? interactiveExports(source, rootExpression, { background, overlay }) : null;
   // The code export carries JavaScript anyway, so it is built like the studio preview: the layers live in a native-size
   // stage that is scaled to the box (blur, grain and textures included), which makes the export a carbon copy of the preview.
   // Shader-canvas projects keep their own runtime and layout.
-  const staged = !interactive && (background || usesScaledStage(source)) ? stagedLayeredOutput(source, { background }) : null;
-  const base = staged ?? layeredOutput(source, { background });
+  const staged = !interactive && (sectionLayer || usesScaledStage(source)) ? stagedLayeredOutput(source, { background, overlay }) : null;
+  const base = staged ?? layeredOutput(source, { background, overlay });
   let html = interactive?.markup ?? base.html;
   let css = interactive
     ? [
@@ -249,6 +305,10 @@ ${rootSelector} .gs-shader-export-layer.gs-webgl-ready > [class^="mesh-point-"] 
     const comments = outputOf(source).comments;
     html = `<!-- ShapeForge section background: paste as the FIRST child of your section (hero, main, footer…). It is out of flow and sits behind the section's content. -->\n${html}`;
     css = [comments ? '/* ShapeForge section background: append these rules to your stylesheet. Keep the root selector in sync with the HTML fragment. */' : '', backgroundHostCss(rootSelector, hostSelector, comments), css].filter(Boolean).join('\n\n');
+  } else if (overlay) {
+    const comments = outputOf(source).comments;
+    html = `<!-- ShapeForge section overlay: paste inside your section; it is transparent, out of flow and sits above the section's content. -->\n${html}`;
+    css = [comments ? '/* ShapeForge section overlay: append these rules to your stylesheet. Keep the root selector in sync with the HTML fragment. */' : '', overlayHostCss(rootSelector, hostSelector, comments), css].filter(Boolean).join('\n\n');
   } else if (mode === 'website') {
     html = replaceRootTag(html, options.tag ?? 'section');
     html = `<!-- ShapeForge: paste this fragment where the gradient section belongs. Keep the configured root selector. -->\n${html}`;
@@ -284,17 +344,19 @@ ${css}`;
   const effectJson = activeTrailFx && project.shader?.trailFx ? buildTrailFxJson(project.shader.trailFx) : null;
   const title = project.name || 'ShapeForge gradient';
   const allInOneHtml = makeStandaloneHtml(title, html, css, javascript);
-  const exportedHtml = (mode === 'website' || background) && javascript && websiteFileNames
+  const exportedHtml = (mode === 'website' || sectionLayer) && javascript && websiteFileNames
     ? `${html}\n<script src="${escapeHtml(websiteFileNames.javascript)}" defer></script>`
     : html;
-  const files: Record<string, string> = background && websiteFileNames
+  const files: Record<string, string> = sectionLayer && websiteFileNames
     ? {
       [websiteFileNames.html]: exportedHtml,
       [websiteFileNames.css]: css,
       ...(javascript ? { [websiteFileNames.javascript]: javascript } : {}),
       ...(effectJson ? { [websiteFileNames.effectJson]: effectJson } : {}),
-      'demo.html': makeBackgroundDemo(title, html, css, javascript),
-      'README.md': makeBackgroundReadme(websiteFileNames, rootSelector, !!javascript, activeTrailFx, hostSelector),
+      'demo.html': background ? makeBackgroundDemo(title, html, css, javascript) : makeOverlayDemo(title, html, css, javascript),
+      'README.md': background
+        ? makeBackgroundReadme(websiteFileNames, rootSelector, !!javascript, activeTrailFx, hostSelector)
+        : makeOverlayReadme(websiteFileNames, rootSelector, !!javascript, hostSelector),
     }
     : mode === 'website'
     && websiteFileNames

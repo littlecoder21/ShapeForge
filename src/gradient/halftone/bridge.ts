@@ -1,7 +1,7 @@
 import { newLayer, type GradientLayer } from '../engine/model';
 import { defaultDoc } from './defaults';
 import { generateDoc, isTimeDependent } from './generate';
-import { geometryToSvg, renderHalftoneCanvas, renderHalftoneSvg } from './render';
+import { geometryToSvg, paperSvgBackground, renderHalftoneCanvas, renderHalftoneSvg } from './render';
 import type { SourceRaster } from './sources';
 import type { HalftoneDoc } from './types';
 
@@ -33,7 +33,7 @@ export function halftoneBake(doc: HalftoneDoc, canvas: Size, sourceRaster?: Sour
   if (hit) return hit;
   const geoms = generateDoc(doc, opts(doc, canvas, sourceRaster, sourceKey));
   const frag = geometryToSvg(geoms, { W: canvas.w, H: canvas.h, idPrefix: 'hb', maxElements: HALFTONE_CSS_ELEMENT_LIMIT });
-  const paper = doc.paper.enabled ? `<rect width="${canvas.w}" height="${canvas.h}" fill="${doc.paper.color}"/>` : '';
+  const paper = paperSvgBackground(doc, canvas.w, canvas.h);
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${canvas.w} ${canvas.h}" preserveAspectRatio="none">${frag.defs ? `<defs>${frag.defs}</defs>` : ''}${paper}${frag.body}</svg>`;
   const out = { uri: svgDataUri(svg), truncated: frag.truncated };
   if (bakeCache.size > 6) bakeCache.delete(bakeCache.keys().next().value as string);
@@ -45,7 +45,7 @@ export function halftoneBake(doc: HalftoneDoc, canvas: Size, sourceRaster?: Sour
 export function halftoneSvgParts(doc: HalftoneDoc, canvas: Size, id: string, sourceRaster?: SourceRaster, sourceKey?: string): { defs: string; body: string; truncated: boolean } {
   const geoms = generateDoc(doc, opts(doc, canvas, sourceRaster, sourceKey));
   const frag = geometryToSvg(geoms, { W: canvas.w, H: canvas.h, idPrefix: `${id}-h`, maxElements: HALFTONE_SVG_ELEMENT_LIMIT });
-  const paper = doc.paper.enabled ? `<rect width="${canvas.w}" height="${canvas.h}" fill="${doc.paper.color}"/>` : '';
+  const paper = paperSvgBackground(doc, canvas.w, canvas.h);
   return { defs: frag.defs, body: `<g>${paper}${frag.body}</g>`, truncated: frag.truncated };
 }
 

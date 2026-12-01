@@ -1,6 +1,8 @@
 import { clamp, curve, DEFAULT_CURVE } from './math';
 import {
-  HALFTONE_VERSION, HT_BLENDS, type AdvancedConfig, type AnimConfig, type AnimTrack, type ColorConfig, type CurveKind, type CurveSpec, type DeformItem, type DeformType,
+  EXPORT_PROFILES, HALFTONE_VERSION, HT_BLENDS, MORPH_DRIVES, SHAPE_ORIENTATIONS, WARP_TYPES, ZONE_SHAPES, type AdvancedConfig, type ComposeConfig, type DensityBlend, type DensityConfig, type DensityOp, type DensityOpType, type DensitySourceKind, type DensityZone,
+  type ExportProfile, type HybridBlend, type HybridSource, type PaintMap, type PatternRegion, type RegionBlend, type RegionMode, type ShapeBehavior, type WarpBlend, type WarpConfig, type WarpItem,
+  type WarpType, type ZoneConfig, type ZoneCurvePoint, type ZoneInfluence, type ZoneShape, type AnimConfig, type AnimTrack, type ColorConfig, type CurveKind, type CurveSpec, type DeformItem, type DeformType,
   type FieldConfig, type FieldTarget, type HalftoneDoc, type HalftoneLayer, type HTBlend, type InkConfig, type MappingConfig, type MaskConfig, type ModConfig,
   type MorphConfig, type PatternConfig, type PatternType, type RampStop, type Route, type ShapeConfig, type ShapeType, type SizeConfig, type SourceSpec, type ToneConfig,
 } from './types';
@@ -36,7 +38,7 @@ export const defaultPattern = (over: Partial<PatternConfig> = {}): PatternConfig
   type: 'square', spacingX: 18, spacingY: 18, uniform: true, scale: 1, rotation: 45, skew: 0, offsetX: 0, offsetY: 0, originX: 50, originY: 50,
   density: 1, stagger: 0.5, randomness: 0, jitter: 0, sizeJitter: 0, rotationJitter: 0, bias: 0, symmetry: 6, subdivision: 1,
   frequency: 3, amplitude: 24, phase: 0, arms: 12, twist: 0.35, clusters: 40, iterations: 3, dualAngle: 30, dualScale: 1.4, axes: 3,
-  hybridA: 'hex', hybridB: 'concentric', hybridMix: 0.5, curvature: 0.4, relax: 2, mirror: true, seed: 7, repeat: 1, invert: false, ...over,
+  hybridA: 'hex', hybridB: 'concentric', hybridMix: 0.5, curvature: 0.4, relax: 2, mirror: true, seed: 7, repeat: 1, invert: false, minDistance: 0, ...over,
 });
 
 export const defaultMorph = (over: Partial<MorphConfig> = {}): MorphConfig => ({ enabled: false, target: 'square', amount: 0.5, curve: curve(), variation: 0, drive: 'constant', ...over });
@@ -46,7 +48,7 @@ export const defaultDeform = (type: DeformType = 'squeeze', over: Partial<Deform
 export const defaultShape = (over: Partial<ShapeConfig> = {}): ShapeConfig => ({
   type: 'circle', width: 1, height: 1, rotation: 0, orientation: 'fixed', cornerRadius: 0, roundness: 0, smoothness: 0.5, sides: 6, points: 5, innerRatio: 0.45, arms: 8,
   irregularity: 0.25, edgeIrregularity: 0.1, hollow: 0, innerScale: 0.55, fill: true, stroke: false, strokeWidth: 1, strokeColor: '#000000',
-  variationShapes: [], variation: 0, morph: defaultMorph(), deform: [], customPath: 'M0 -50L50 40L-50 40Z', customPoints: [[0, -0.5], [0.5, 0.4], [-0.5, 0.4]], seed: 11, ...over,
+  variationShapes: [], variation: 0, morph: defaultMorph(), deform: [], customPath: 'M0 -50L50 40L-50 40Z', customPoints: [[0, -0.5], [0.5, 0.4], [-0.5, 0.4]], seed: 11, behavior: defaultBehavior(), ...over,
 });
 
 export const defaultField = (type: FieldConfig['type'] = 'radial', over: Partial<FieldConfig> = {}): FieldConfig => ({
@@ -72,19 +74,74 @@ export const defaultTrack = (over: Partial<AnimTrack> = {}): AnimTrack => ({
   id: hid('t'), enabled: true, target: 'rotation', amplitude: 15, frequency: 1, phase: 0, direction: 0, sync: true, keys: [{ t: 0, v: 0 }, { t: 1, v: 1 }], ...over,
 });
 export const defaultAnim = (over: Partial<AnimConfig> = {}): AnimConfig => ({ enabled: false, mode: 'oscillate', duration: 8, speed: 1, start: 0, end: 1, loop: true, easing: 'ease-in-out', tracks: [], ...over });
-export const defaultAdvanced = (over: Partial<AdvancedConfig> = {}): AdvancedConfig => ({ maxElements: 60000, detail: 48, maxDisplace: 1.5, antialias: true, cull: true, ...over });
+export const defaultAdvanced = (over: Partial<AdvancedConfig> = {}): AdvancedConfig => ({ maxElements: 60000, detail: 48, maxDisplace: 1.5, antialias: true, cull: true, exportProfile: 'balanced', adaptiveQuality: true, ...over });
+
+/* ───────────── zones / warp / density / compose / regions: defaults ───────────── */
+
+export const DEFAULT_ZONE_CURVE_POINTS: ZoneCurvePoint[] = [
+  [0, -1], [0.72, -0.72], [1, 0], [0.72, 0.72], [0, 1], [-0.72, 0.72], [-1, 0], [-0.72, -0.72],
+];
+export const defaultZone = (over: Partial<ZoneConfig> = {}): ZoneConfig => ({
+  shape: 'circle', x: 50, y: 50, width: 30, height: 20, rotation: 0, feather: 0.4, falloff: 'smooth', invert: false, source: null, threshold: 0.5,
+  curvePoints: DEFAULT_ZONE_CURVE_POINTS.map(p => [...p] as ZoneCurvePoint), ...over,
+});
+export const defaultInfluence = (over: Partial<ZoneInfluence> = {}): ZoneInfluence => ({ enabled: false, zone: defaultZone(), amount: 1, ...over });
+export const defaultBehavior = (over: Partial<ShapeBehavior> = {}): ShapeBehavior => ({
+  align: 'none', alignAmount: 1, alignOffset: 0, alignScale: 240,
+  stretchEnabled: false, stretchAxis: 'orientation', stretchAmount: 0.6, stretchAngle: 0, stretchTone: 0, stretchMax: 3,
+  distribution: 'random', distributionScale: 200,
+  spatialAmount: 0, spatialScale: 260, spatialSize: 0.5, spatialRotation: 0.5,
+  irregularity: 0, irregularityScale: 160,
+  influence: defaultInfluence(), ...over,
+});
+
+export const defaultWarpItem = (type: WarpType = 'wave', over: Partial<WarpItem> = {}): WarpItem => ({
+  id: hid('w'), name: '', enabled: true, type, strength: 1, amplitude: 28, scale: 220, frequency: 1, direction: 0, phase: 0, octaves: 3,
+  x: 50, y: 50, radius: 45, falloff: 'smooth', blend: 'add', seed: 3, fieldId: '', influence: defaultInfluence(), ...WARP_TYPE_DEFAULTS[type], ...over,
+});
+/** values that make a freshly added warp of this type visible and sensible */
+export const WARP_TYPE_DEFAULTS: Partial<Record<WarpType, Partial<WarpItem>>> = {
+  wave: { amplitude: 26, scale: 200, direction: 0 }, radial: { amplitude: 18, scale: 90 }, twist: { strength: 0.8, radius: 55 }, turbulence: { amplitude: 34, scale: 180, octaves: 3 },
+  curl: { amplitude: 40, scale: 260, octaves: 3 }, pinch: { strength: 0.7, radius: 40 }, bulge: { strength: 0.7, radius: 40 }, perspective: { strength: 0.8, direction: 90 },
+  stretch: { strength: 0.8, radius: 70, direction: 0 }, swirl: { strength: 1, radius: 40 }, field: { amplitude: 30, strength: 1 },
+};
+export const defaultWarp = (over: Partial<WarpConfig> = {}): WarpConfig => ({ enabled: false, items: [], follow: true, ...over });
+
+const OP_AMOUNT: Partial<Record<DensityOpType, number>> = { invert: 1, threshold: 1, remap: 1, smooth: 1, quantize: 1, falloff: 0.8, multiply: 0.6, offset: 0.2 };
+export const defaultDensityOp = (type: DensityOpType = 'increase', over: Partial<DensityOp> = {}): DensityOp => ({
+  id: hid('o'), name: '', enabled: true, type, amount: OP_AMOUNT[type] ?? 0.5, source: type === 'falloff' || type === 'invert' || type === 'threshold' || type === 'remap' || type === 'smooth' || type === 'quantize' || type === 'clamp' ? 'none' : 'noise', scale: 220, angle: 0, cx: 50, cy: 50, radius: 50, seed: 4, invert: false, curve: curve(),
+  lo: 0, hi: 1, outLo: 0, outHi: 1, threshold: 0.5, softness: 0.1, steps: 4, influence: defaultInfluence(), ...over,
+});
+export const defaultDensityZone = (over: Partial<DensityZone> = {}): DensityZone => ({
+  id: hid('z'), name: '', enabled: true, zone: defaultZone(), strength: 1, multiplier: 0.4, offset: 0, blend: 'multiply', ...over,
+});
+export const PAINT_LONG_SIDE = 96;
+export const emptyPaint = (w = PAINT_LONG_SIDE, h = 72): PaintMap => ({ w, h, density: '', size: '', spacing: '' });
+export const defaultDensity = (over: Partial<DensityConfig> = {}): DensityConfig => ({ enabled: false, ops: [], zones: [], paint: emptyPaint(), paintEnabled: true, paintStrength: 1, infill: true, ...over });
+
+export const defaultHybridSource = (type: PatternType = 'hex', over: Partial<HybridSource> = {}): HybridSource => ({
+  id: hid('hs'), name: '', enabled: true, type, weight: 1, blend: 'union', offsetX: 0, offsetY: 0, scale: 1, rotation: 0, seed: 5, spacing: 1, density: 1,
+  mask: { enabled: false, zone: defaultZone() }, fieldScale: 220, fieldSeed: 8, ...over,
+});
+export const defaultCompose = (over: Partial<ComposeConfig> = {}): ComposeConfig => ({ enabled: false, includeBase: true, tolerance: 0.35, sources: [], ...over });
+
+export const defaultRegion = (over: Partial<PatternRegion> = {}): PatternRegion => ({
+  id: hid('rg'), name: '', enabled: true, zone: defaultZone({ shape: 'ellipse', width: 28, height: 22, feather: 0.35 }), patternType: '', mode: 'replace', spacing: 1, rotation: 0, seed: 9,
+  density: 1, dotSize: 1, variation: 0, tone: 0, warpInfluence: 1, opacity: 1, blend: 'normal', ...over,
+});
 
 export function defaultLayer(over: Partial<HalftoneLayer> = {}): HalftoneLayer {
   return {
     id: hid('hl'), name: 'Halftone', visible: true, locked: false, solo: false, group: '', opacity: 1, blend: 'normal', seed: 7,
     pointerEffect: { style: 'none', radius: 140, strength: 0.7 },
     pattern: defaultPattern(), shape: defaultShape(), mapping: defaultMapping(), fields: [], color: defaultColor(), modulation: [], animation: defaultAnim(), advanced: defaultAdvanced(),
+    warp: defaultWarp(), density: defaultDensity(), compose: defaultCompose(), regions: [],
     ...over,
   };
 }
 export function defaultDoc(over: Partial<HalftoneDoc> = {}): HalftoneDoc {
   const layer = defaultLayer();
-  return { version: HALFTONE_VERSION, layers: [layer], selected: layer.id, paper: { enabled: true, color: '#f7f4ec' }, seed: 7, time: 0, quality: 'auto', pointer: { x: 50, y: 50 }, ...over };
+  return { version: HALFTONE_VERSION, layers: [layer], selected: layer.id, paper: { enabled: true, color: '#f7f4ec', imageData: '', imageFit: 'cover' }, seed: 7, time: 0, quality: 'auto', pointer: { x: 50, y: 50 }, ...over };
 }
 
 /* ───────────── colour-mode → ink list ───────────── */
@@ -141,6 +198,7 @@ export const PATTERN_TYPES: PatternType[] = [
   'square', 'rect', 'rotated', 'staggered', 'hex', 'diamond', 'isometric', 'radial', 'concentric', 'spiral', 'double-spiral', 'angular-radial', 'expanding-radial', 'rotating-radial',
   'random', 'weighted-random', 'stochastic', 'clustered', 'organic-cluster', 'noise-dist', 'cellular', 'voronoi', 'directional', 'wave', 'circular-flow', 'vortex', 'flow-field',
   'curved-flow', 'vector-field', 'noise-flow', 'nested', 'dual-grid', 'interference', 'symmetry', 'kaleidoscope', 'fractal', 'multi-axis', 'hybrid',
+  'poisson', 'lloyd-weighted', 'progressive', 'quadtree',
 ];
 export const SHAPE_TYPES: ShapeType[] = [
   'circle', 'ellipse', 'square', 'rectangle', 'rounded-square', 'rounded-rectangle', 'diamond', 'triangle', 'hexagon', 'pentagon', 'octagon', 'star', 'cross', 'plus', 'polygon', 'ring',
@@ -213,6 +271,121 @@ function normalizeMask(raw: unknown): MaskConfig {
   return { enabled: bool(r.enabled, false), source: normalizeSource(r.source, d.source), threshold: num(r.threshold, d.threshold, 0, 1), softness: num(r.softness, d.softness, 0, 1), invert: bool(r.invert, false) };
 }
 
+/* ───────────── zones / warp / density / compose / regions: validation ───────────── */
+
+const ORIENTATION_IDS = SHAPE_ORIENTATIONS.map(o => o.id);
+const MORPH_DRIVE_IDS = MORPH_DRIVES.map(o => o.id);
+const EXPORT_PROFILE_IDS = EXPORT_PROFILES.map(o => o.id) as ExportProfile[];
+const ZONE_SHAPE_IDS = ZONE_SHAPES.map(z => z.id) as ZoneShape[];
+const WARP_TYPE_IDS = WARP_TYPES.map(w => w.id) as WarpType[];
+const FALLOFF_IDS = ['linear', 'smooth', 'gaussian', 'inverse', 'none'] as const;
+const DENSITY_OP_IDS: DensityOpType[] = ['increase', 'reduce', 'multiply', 'offset', 'threshold', 'invert', 'remap', 'smooth', 'quantize', 'falloff', 'clamp'];
+const DENSITY_SOURCE_IDS: DensitySourceKind[] = ['none', 'tone', 'noise', 'ridged', 'cellular', 'linear', 'radial', 'angular', 'stripes', 'waves', 'checker', 'edge', 'random', 'paint', 'field'];
+const HYBRID_BLEND_IDS: HybridBlend[] = ['union', 'additive', 'intersect', 'subtract', 'weighted', 'masked', 'density', 'spatial'];
+
+export function normalizeZone(raw: unknown, fallback: ZoneConfig = defaultZone()): ZoneConfig {
+  const r = isRecord(raw) ? raw : {};
+  const shape = oneOf(r.shape, ZONE_SHAPE_IDS, fallback.shape);
+  const fallbackPoints = fallback.curvePoints.length >= 3 ? fallback.curvePoints : DEFAULT_ZONE_CURVE_POINTS;
+  const rawPoints = Array.isArray(r.curvePoints) ? r.curvePoints : fallbackPoints;
+  const curvePoints = rawPoints.filter(Array.isArray).slice(0, 64).map((point, i) => {
+    const base = fallbackPoints[i % fallbackPoints.length];
+    return [num(point[0], base[0], -1.5, 1.5), num(point[1], base[1], -1.5, 1.5)] as ZoneCurvePoint;
+  });
+  return {
+    shape, x: num(r.x, fallback.x, -50, 150), y: num(r.y, fallback.y, -50, 150), width: num(r.width, fallback.width, 0.5, 300), height: num(r.height, fallback.height, 0.5, 300),
+    rotation: num(r.rotation, fallback.rotation, -720, 720), feather: num(r.feather, fallback.feather, 0, 1), falloff: oneOf(r.falloff, ['none', 'linear', 'smooth', 'gaussian'] as const, fallback.falloff),
+    invert: bool(r.invert, fallback.invert), threshold: num(r.threshold, fallback.threshold, 0, 1),
+    source: shape === 'mask' ? normalizeSource(r.source, fallback.source ?? defaultSource({ kind: 'noise', scale: 220 })) : r.source && isRecord(r.source) ? normalizeSource(r.source) : null,
+    curvePoints: curvePoints.length >= 3 ? curvePoints : fallbackPoints.map(p => [...p] as ZoneCurvePoint),
+  };
+}
+export function normalizeInfluence(raw: unknown): ZoneInfluence {
+  const r = isRecord(raw) ? raw : {};
+  return { enabled: bool(r.enabled, false), zone: normalizeZone(r.zone), amount: num(r.amount, 1, 0, 1) };
+}
+export function normalizeBehavior(raw: unknown): ShapeBehavior {
+  const d = defaultBehavior(), r = isRecord(raw) ? raw : {};
+  return {
+    align: oneOf(r.align, ['none', 'flow', 'gradient', 'noise'] as const, d.align), alignAmount: num(r.alignAmount, d.alignAmount, 0, 1), alignOffset: num(r.alignOffset, d.alignOffset, -360, 360), alignScale: num(r.alignScale, d.alignScale, 16, 2000),
+    stretchEnabled: bool(r.stretchEnabled, d.stretchEnabled), stretchAxis: oneOf(r.stretchAxis, ['orientation', 'flow', 'gradient', 'radial', 'tangent', 'fixed'] as const, d.stretchAxis),
+    stretchAmount: num(r.stretchAmount, d.stretchAmount, -0.9, 4), stretchAngle: num(r.stretchAngle, d.stretchAngle, -720, 720), stretchTone: num(r.stretchTone, d.stretchTone, -1, 1), stretchMax: num(r.stretchMax, d.stretchMax, 1, 8),
+    distribution: oneOf(r.distribution, ['random', 'sequence', 'noise', 'radial', 'tone', 'checker'] as const, d.distribution), distributionScale: num(r.distributionScale, d.distributionScale, 16, 2000),
+    spatialAmount: num(r.spatialAmount, d.spatialAmount, 0, 1), spatialScale: num(r.spatialScale, d.spatialScale, 16, 2000), spatialSize: num(r.spatialSize, d.spatialSize, 0, 1), spatialRotation: num(r.spatialRotation, d.spatialRotation, 0, 1),
+    irregularity: num(r.irregularity, d.irregularity, 0, 1), irregularityScale: num(r.irregularityScale, d.irregularityScale, 16, 2000), influence: normalizeInfluence(r.influence),
+  };
+}
+export function normalizeWarp(raw: unknown): WarpConfig {
+  const r = isRecord(raw) ? raw : {};
+  const items: WarpItem[] = Array.isArray(r.items) ? r.items.filter(isRecord).slice(0, 12).map((w, i) => {
+    const type = oneOf(w.type, WARP_TYPE_IDS, 'wave'), d = defaultWarpItem(type);
+    return {
+      id: str(w.id, d.id, 40) || d.id, name: str(w.name, '', 60), enabled: bool(w.enabled, true), type, strength: num(w.strength, d.strength, -3, 3), amplitude: num(w.amplitude, d.amplitude, 0, 600),
+      scale: num(w.scale, d.scale, 8, 3000), frequency: num(w.frequency, d.frequency, 0.1, 40), direction: num(w.direction, d.direction, -720, 720), phase: num(w.phase, d.phase, -720, 720),
+      octaves: Math.round(num(w.octaves, d.octaves, 1, 6)), x: num(w.x, d.x, -50, 150), y: num(w.y, d.y, -50, 150), radius: num(w.radius, d.radius, 1, 300),
+      falloff: oneOf(w.falloff, FALLOFF_IDS, d.falloff), blend: oneOf(w.blend, ['add', 'replace', 'max', 'average'] as const as readonly WarpBlend[], 'add'),
+      seed: Math.round(num(w.seed, d.seed, 0, 99999)), fieldId: str(w.fieldId, '', 40), influence: normalizeInfluence(w.influence),
+    };
+  }) : [];
+  return { enabled: bool(r.enabled, false), items, follow: bool(r.follow, true) };
+}
+
+const b64len = (n: number) => 4 * Math.ceil(n / 3);
+function normalizeChannel(v: unknown, n: number): string {
+  return typeof v === 'string' && v.length === b64len(n) && /^[A-Za-z0-9+/]*={0,2}$/.test(v) ? v : '';
+}
+export function normalizePaint(raw: unknown): PaintMap {
+  const r = isRecord(raw) ? raw : {};
+  const w = Math.round(num(r.w, PAINT_LONG_SIDE, 8, 160)), h = Math.round(num(r.h, 72, 8, 160)), n = w * h;
+  return { w, h, density: normalizeChannel(r.density, n), size: normalizeChannel(r.size, n), spacing: normalizeChannel(r.spacing, n) };
+}
+export function normalizeDensity(raw: unknown): DensityConfig {
+  const d = defaultDensity(), r = isRecord(raw) ? raw : {};
+  const ops: DensityOp[] = Array.isArray(r.ops) ? r.ops.filter(isRecord).slice(0, 16).map(o => {
+    const type = oneOf(o.type, DENSITY_OP_IDS, 'increase'), od = defaultDensityOp(type), lo = num(o.lo, od.lo, 0, 2);
+    return {
+      id: str(o.id, od.id, 40) || od.id, name: str(o.name, '', 60), enabled: bool(o.enabled, true), type, amount: num(o.amount, od.amount, -2, 2), source: oneOf(o.source, DENSITY_SOURCE_IDS, od.source),
+      scale: num(o.scale, od.scale, 8, 3000), angle: num(o.angle, od.angle, -720, 720), cx: num(o.cx, od.cx, -50, 150), cy: num(o.cy, od.cy, -50, 150), radius: num(o.radius, od.radius, 1, 300),
+      seed: Math.round(num(o.seed, od.seed, 0, 99999)), invert: bool(o.invert, false), curve: normalizeCurve(o.curve), lo, hi: num(o.hi, od.hi, lo, 2),
+      outLo: num(o.outLo, od.outLo, 0, 2), outHi: num(o.outHi, od.outHi, 0, 2), threshold: num(o.threshold, od.threshold, 0, 2), softness: num(o.softness, od.softness, 0, 1),
+      steps: Math.round(num(o.steps, od.steps, 2, 32)), influence: normalizeInfluence(o.influence),
+    };
+  }) : [];
+  const zones: DensityZone[] = Array.isArray(r.zones) ? r.zones.filter(isRecord).slice(0, 16).map(z => {
+    const zd = defaultDensityZone();
+    return {
+      id: str(z.id, zd.id, 40) || zd.id, name: str(z.name, '', 60), enabled: bool(z.enabled, true), zone: normalizeZone(z.zone), strength: num(z.strength, zd.strength, 0, 1),
+      multiplier: num(z.multiplier, zd.multiplier, 0, 4), offset: num(z.offset, zd.offset, -1, 1), blend: oneOf(z.blend, ['multiply', 'add', 'replace', 'max', 'min'] as const as readonly DensityBlend[], 'multiply'),
+    };
+  }) : [];
+  return { enabled: bool(r.enabled, d.enabled), ops, zones, paint: normalizePaint(r.paint), paintEnabled: bool(r.paintEnabled, true), paintStrength: num(r.paintStrength, 1, 0, 2), infill: bool(r.infill, true) };
+}
+export function normalizeCompose(raw: unknown): ComposeConfig {
+  const r = isRecord(raw) ? raw : {};
+  const sources: HybridSource[] = Array.isArray(r.sources) ? r.sources.filter(isRecord).slice(0, 8).map(s => {
+    const type = oneOf(s.type, PATTERN_TYPES, 'hex'), d = defaultHybridSource(type === 'hybrid' ? 'hex' : type), mask = isRecord(s.mask) ? s.mask : {};
+    return {
+      id: str(s.id, d.id, 40) || d.id, name: str(s.name, '', 60), enabled: bool(s.enabled, true), type: type === 'hybrid' ? 'hex' : type, weight: num(s.weight, d.weight, 0, 1),
+      blend: oneOf(s.blend, HYBRID_BLEND_IDS, 'union'), offsetX: num(s.offsetX, 0, -2000, 2000), offsetY: num(s.offsetY, 0, -2000, 2000), scale: num(s.scale, 1, 0.1, 8), rotation: num(s.rotation, 0, -720, 720),
+      seed: Math.round(num(s.seed, d.seed, 0, 99999)), spacing: num(s.spacing, 1, 0.2, 5), density: num(s.density, 1, 0, 1),
+      mask: { enabled: bool(mask.enabled, false), zone: normalizeZone(mask.zone) }, fieldScale: num(s.fieldScale, d.fieldScale, 16, 3000), fieldSeed: Math.round(num(s.fieldSeed, d.fieldSeed, 0, 99999)),
+    };
+  }) : [];
+  return { enabled: bool(r.enabled, false), includeBase: bool(r.includeBase, true), tolerance: num(r.tolerance, 0.35, 0.05, 1), sources };
+}
+export function normalizeRegions(raw: unknown): PatternRegion[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(isRecord).slice(0, 12).map(g => {
+    const d = defaultRegion(), pt = g.patternType === '' || g.patternType === undefined ? '' as const : oneOf(g.patternType, PATTERN_TYPES, 'hex');
+    return {
+      id: str(g.id, d.id, 40) || d.id, name: str(g.name, '', 60), enabled: bool(g.enabled, true), zone: normalizeZone(g.zone, d.zone), patternType: pt === 'hybrid' ? 'hex' as const : pt,
+      mode: oneOf(g.mode, ['replace', 'add', 'crossfade'] as const as readonly RegionMode[], 'replace'), spacing: num(g.spacing, 1, 0.2, 5), rotation: num(g.rotation, 0, -720, 720),
+      seed: Math.round(num(g.seed, d.seed, 0, 99999)), density: num(g.density, 1, 0, 3), dotSize: num(g.dotSize, 1, 0, 4), variation: num(g.variation, 0, 0, 1), tone: num(g.tone, 0, -1, 1),
+      warpInfluence: num(g.warpInfluence, 1, 0, 3), opacity: num(g.opacity, 1, 0, 1), blend: oneOf(g.blend, ['normal', 'multiply', 'add'] as const as readonly RegionBlend[], 'normal'),
+    };
+  });
+}
+
 export function normalizePattern(raw: unknown): PatternConfig {
   const d = defaultPattern(), r = isRecord(raw) ? raw : {};
   const type = oneOf(r.type, PATTERN_TYPES, d.type);
@@ -227,7 +400,7 @@ export function normalizePattern(raw: unknown): PatternConfig {
     twist: num(r.twist, d.twist, -4, 4), clusters: Math.round(num(r.clusters, d.clusters, 1, 600)), iterations: Math.round(num(r.iterations, d.iterations, 1, 5)), dualAngle: num(r.dualAngle, d.dualAngle, -90, 90),
     dualScale: num(r.dualScale, d.dualScale, 0.25, 4), axes: Math.round(num(r.axes, d.axes, 2, 8)), hybridA: hybrid(r.hybridA, d.hybridA), hybridB: hybrid(r.hybridB, d.hybridB), hybridMix: num(r.hybridMix, d.hybridMix, 0, 1),
     curvature: num(r.curvature, d.curvature, -2, 2), relax: Math.round(num(r.relax, d.relax, 0, 6)), mirror: bool(r.mirror, d.mirror), seed: Math.round(num(r.seed, d.seed, 0, 99999)),
-    repeat: Math.round(num(r.repeat, d.repeat, 1, 8)), invert: bool(r.invert, d.invert),
+    repeat: Math.round(num(r.repeat, d.repeat, 1, 8)), invert: bool(r.invert, d.invert), minDistance: num(r.minDistance, d.minDistance, 0, 1),
   };
 }
 const DEFORM_IDS: DeformType[] = ['squeeze', 'stretch', 'twist', 'taper', 'bulge', 'pinch', 'ripple', 'wave', 'organic', 'noise', 'roughness', 'asymmetry', 'irregular', 'morph', 'directional'];
@@ -250,13 +423,13 @@ export function normalizeShape(raw: unknown): ShapeConfig {
     : d.customPoints;
   return {
     type: oneOf(r.type, SHAPE_TYPES, d.type), width: num(r.width, d.width, 0.05, 6), height: num(r.height, d.height, 0.05, 6), rotation: num(r.rotation, d.rotation, -720, 720),
-    orientation: oneOf(r.orientation, ['fixed', 'pattern', 'tone', 'radial', 'tangent', 'random'] as const, d.orientation), cornerRadius: num(r.cornerRadius, d.cornerRadius, 0, 1), roundness: num(r.roundness, d.roundness, 0, 1),
+    orientation: oneOf(r.orientation, ORIENTATION_IDS, d.orientation), cornerRadius: num(r.cornerRadius, d.cornerRadius, 0, 1), roundness: num(r.roundness, d.roundness, 0, 1),
     smoothness: num(r.smoothness, d.smoothness, 0, 1), sides: Math.round(num(r.sides, d.sides, 3, 24)), points: Math.round(num(r.points, d.points, 3, 24)), innerRatio: num(r.innerRatio, d.innerRatio, 0.05, 0.95),
     arms: Math.round(num(r.arms, d.arms, 3, 32)), irregularity: num(r.irregularity, d.irregularity, 0, 1), edgeIrregularity: num(r.edgeIrregularity, d.edgeIrregularity, 0, 1), hollow: num(r.hollow, d.hollow, 0, 1),
     innerScale: num(r.innerScale, d.innerScale, 0.05, 0.95), fill: bool(r.fill, d.fill), stroke: bool(r.stroke, d.stroke), strokeWidth: num(r.strokeWidth, d.strokeWidth, 0.1, 40), strokeColor: hex(r.strokeColor, d.strokeColor),
     variationShapes: Array.isArray(r.variationShapes) ? r.variationShapes.filter((s): s is ShapeType => typeof s === 'string' && (SHAPE_TYPES as string[]).includes(s)).slice(0, 6) : [], variation: num(r.variation, d.variation, 0, 1),
-    morph: { enabled: bool(m.enabled, false), target: oneOf(m.target, SHAPE_TYPES, 'square'), amount: num(m.amount, 0.5, 0, 1), curve: normalizeCurve(m.curve), variation: num(m.variation, 0, 0, 1), drive: oneOf(m.drive, ['constant', 'tone', 'random', 'radial', 'index'] as const, 'constant') },
-    deform: normalizeDeform(r.deform), customPath: str(r.customPath, d.customPath, 6000), customPoints: customPoints.length >= 3 ? customPoints : d.customPoints, seed: Math.round(num(r.seed, d.seed, 0, 99999)),
+    morph: { enabled: bool(m.enabled, false), target: oneOf(m.target, SHAPE_TYPES, 'square'), amount: num(m.amount, 0.5, 0, 1), curve: normalizeCurve(m.curve), variation: num(m.variation, 0, 0, 1), drive: oneOf(m.drive, MORPH_DRIVE_IDS, 'constant') },
+    deform: normalizeDeform(r.deform), customPath: str(r.customPath, d.customPath, 6000), customPoints: customPoints.length >= 3 ? customPoints : d.customPoints, seed: Math.round(num(r.seed, d.seed, 0, 99999)), behavior: normalizeBehavior(r.behavior),
   };
 }
 const FIELD_TYPE_IDS = ['radial', 'directional', 'wave', 'spiral', 'vortex', 'noise', 'ripple', 'circular', 'linear', 'vector', 'flow', 'attraction', 'repulsion'] as const;
@@ -314,7 +487,7 @@ function normalizeMods(raw: unknown): ModConfig[] {
     };
   });
 }
-const ANIM_TARGET_IDS = ['rotation', 'size', 'spacing', 'wave', 'fieldPosition', 'fieldStrength', 'noise', 'spiral', 'morph', 'hue', 'inkOffset', 'registration', 'distortion', 'density'] as const;
+const ANIM_TARGET_IDS = ['rotation', 'size', 'spacing', 'wave', 'fieldPosition', 'fieldStrength', 'noise', 'spiral', 'morph', 'hue', 'inkOffset', 'registration', 'distortion', 'density', 'warpPhase', 'warpStrength'] as const;
 function normalizeAnim(raw: unknown): AnimConfig {
   const d = defaultAnim(), r = isRecord(raw) ? raw : {};
   const start = num(r.start, 0, 0, 0.99);
@@ -332,7 +505,7 @@ function normalizeAnim(raw: unknown): AnimConfig {
 }
 export function normalizeAdvanced(raw: unknown): AdvancedConfig {
   const d = defaultAdvanced(), r = isRecord(raw) ? raw : {};
-  return { maxElements: Math.round(num(r.maxElements, d.maxElements, 500, 250000)), detail: Math.round(num(r.detail, d.detail, 12, 128)), maxDisplace: num(r.maxDisplace, d.maxDisplace, 0, 10), antialias: bool(r.antialias, true), cull: bool(r.cull, true) };
+  return { maxElements: Math.round(num(r.maxElements, d.maxElements, 500, 250000)), detail: Math.round(num(r.detail, d.detail, 12, 128)), maxDisplace: num(r.maxDisplace, d.maxDisplace, 0, 10), antialias: bool(r.antialias, true), cull: bool(r.cull, true), exportProfile: oneOf(r.exportProfile, EXPORT_PROFILE_IDS, d.exportProfile), adaptiveQuality: bool(r.adaptiveQuality, d.adaptiveQuality) };
 }
 
 export function normalizeLayer(raw: unknown, index = 0): HalftoneLayer {
@@ -344,6 +517,7 @@ export function normalizeLayer(raw: unknown, index = 0): HalftoneLayer {
     pointerEffect: { style: oneOf(pointerEffect.style, ['none', 'repel', 'attract', 'swirl', 'ripple', 'grow', 'shrink', 'spotlight', 'scatter', 'trailfx'] as const, 'none'), radius: num(pointerEffect.radius, 140, 16, 1200), strength: num(pointerEffect.strength, 0.7, 0, 1) },
     mapping: { source: normalizeSource(m.source), tone: normalizeTone(m.tone), size: normalizeSize(m.size), routes: normalizeRoutes(m.routes), mask: normalizeMask(m.mask) },
     fields: normalizeFields(r.fields), color: normalizeColor(r.color), modulation: normalizeMods(r.modulation), animation: normalizeAnim(r.animation), advanced: normalizeAdvanced(r.advanced),
+    warp: normalizeWarp(r.warp), density: normalizeDensity(r.density), compose: normalizeCompose(r.compose), regions: normalizeRegions(r.regions),
   };
 }
 export function normalizeDoc(raw: unknown): HalftoneDoc {
@@ -355,7 +529,11 @@ export function normalizeDoc(raw: unknown): HalftoneDoc {
   const paper = isRecord(r.paper) ? r.paper : {}, pointer = isRecord(r.pointer) ? r.pointer : {};
   return {
     version: HALFTONE_VERSION, layers, selected: typeof r.selected === 'string' && ids.has(r.selected) ? r.selected : layers[0].id,
-    paper: { enabled: bool(paper.enabled, true), color: hex(paper.color, '#f7f4ec') }, seed: Math.round(num(r.seed, 7, 0, 99999)), time: num(r.time, 0, 0, 3600),
+    paper: {
+      enabled: bool(paper.enabled, true), color: hex(paper.color, '#f7f4ec'),
+      imageData: typeof paper.imageData === 'string' && (paper.imageData === '' || paper.imageData.startsWith('data:image/')) ? paper.imageData.slice(0, 1_500_000) : '',
+      imageFit: oneOf(paper.imageFit, ['cover', 'contain', 'stretch'] as const, 'cover'),
+    }, seed: Math.round(num(r.seed, 7, 0, 99999)), time: num(r.time, 0, 0, 3600),
     sourceLayerId: typeof r.sourceLayerId === 'string' ? r.sourceLayerId.slice(0, 40) : undefined,
     quality: oneOf(r.quality, ['auto', 'draft', 'full'] as const, 'auto'), pointer: { x: num(pointer.x, 50, -50, 150), y: num(pointer.y, 50, -50, 150) },
   };
@@ -373,5 +551,11 @@ export function cloneLayerWithFreshIds(layer: HalftoneLayer): HalftoneLayer {
   copy.mapping.routes.forEach(x => { x.id = hid('r'); });
   copy.shape.deform.forEach(x => { x.id = hid('d'); });
   copy.animation.tracks.forEach(x => { x.id = hid('t'); });
+  const wid = new Map<string, string>();
+  copy.warp.items.forEach(x => { x.id = hid('w'); if (x.fieldId && fieldIds.has(x.fieldId)) x.fieldId = fieldIds.get(x.fieldId)!; wid.set(x.id, x.id); });
+  copy.density.ops.forEach(x => { x.id = hid('o'); });
+  copy.density.zones.forEach(x => { x.id = hid('z'); });
+  copy.compose.sources.forEach(x => { x.id = hid('hs'); });
+  copy.regions.forEach(x => { x.id = hid('rg'); });
   return copy;
 }

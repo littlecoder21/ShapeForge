@@ -121,3 +121,9 @@ textarea.ht-input { resize: vertical; font-family: ui-monospace, monospace; font
   .ht-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) { .ht * { transition: none !important; scroll-behavior: auto !important; } }
+
+/* density paint pad: the real halftone (draft quality) under the painted map; green = more dots, red = fewer, blue = size, yellow = spacing */
+.ht-pad { position: relative; width: 100%; border-radius: 10px; overflow: hidden; background: repeating-conic-gradient(#ffffff10 0 25%, #00000030 0 50%) 0 0 / 16px 16px; border: 1px solid #ffffff1c; touch-action: none; cursor: none; user-select: none; }
+.ht-pad-base, .ht-pad-heat { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+.ht-pad-heat { mix-blend-mode: screen; opacity: .9; }
+.ht-pad-brush { position: absolute; border-radius: 50%; border: 1.5px solid #ffffffd0; box-shadow: 0 0 0 1px #000000a0; transform: translate(-50%, -50%); pointer-events: none; }

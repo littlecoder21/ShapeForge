@@ -11,7 +11,7 @@ export interface AnimExtras { scrollX: number; scrollY: number; hue: number }
 
 const ease = (e: AnimConfig['easing'], t: number) => e === 'ease-in' ? t * t : e === 'ease-out' ? 1 - (1 - t) * (1 - t) : e === 'ease-in-out' ? t * t * (3 - 2 * t) : t;
 const tri = (t: number) => { const f = fract(t); return f < 0.5 ? f * 2 : 2 - f * 2; };
-const UNBOUNDED = new Set(['rotation', 'wave', 'noise', 'spiral', 'hue']);
+const UNBOUNDED = new Set(['rotation', 'wave', 'noise', 'spiral', 'hue', 'warpPhase']);
 
 function keyValue(track: AnimTrack, p: number): number {
   const k = track.keys;
@@ -46,7 +46,7 @@ export function resolveAnimation(layer: HalftoneLayer, time: number): { layer: H
   const anim = layer.animation;
   if (!anim.enabled || !anim.tracks.some(t => t.enabled)) return { layer, extras };
   const p = animationProgress(anim, time);
-  const L: HalftoneLayer = { ...layer, pattern: { ...layer.pattern }, mapping: { ...layer.mapping, size: { ...layer.mapping.size } }, shape: { ...layer.shape, morph: { ...layer.shape.morph } }, fields: layer.fields.map(f => ({ ...f })), color: { ...layer.color, inks: layer.color.inks.map(i => ({ ...i })) } };
+  const L: HalftoneLayer = { ...layer, pattern: { ...layer.pattern }, mapping: { ...layer.mapping, size: { ...layer.mapping.size } }, shape: { ...layer.shape, morph: { ...layer.shape.morph } }, fields: layer.fields.map(f => ({ ...f })), color: { ...layer.color, inks: layer.color.inks.map(i => ({ ...i })) }, warp: { ...layer.warp, items: layer.warp.items.map(w => ({ ...w })) } };
   anim.tracks.forEach((track, idx) => {
     if (!track.enabled) return;
     const w = trackWave(anim, track, p, idx), a = track.amplitude, d = track.direction * DEG, f = 1 + (a / 100) * w;
@@ -65,6 +65,8 @@ export function resolveAnimation(layer: HalftoneLayer, time: number): { layer: H
       case 'registration': L.color.inks.forEach((ink, i) => { const lag = track.sync ? 0 : i / Math.max(1, L.color.inks.length), ang = d + (i * Math.PI * 2) / Math.max(2, L.color.inks.length); ink.regX += a * trackWave(anim, track, p, idx, lag) * Math.cos(ang); ink.regY += a * trackWave(anim, track, p, idx, lag) * Math.sin(ang); }); break;
       case 'distortion': L.pattern.jitter = Math.max(0, L.pattern.jitter + (a / 100) * w); break;
       case 'density': L.pattern.density = clamp(L.pattern.density + (a / 100) * w); break;
+      case 'warpPhase': L.warp.items.forEach(wi => { wi.phase += a * w; }); break;
+      case 'warpStrength': L.warp.items.forEach(wi => { wi.strength = Math.max(-3, Math.min(3, wi.strength * f)); }); break;
     }
   });
   return { layer: L, extras };

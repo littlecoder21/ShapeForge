@@ -59,14 +59,14 @@ export function projectFragmentSource(
 /** `fragmentSources` holds every distinct shader the page needs (usually one); a canvas picks its own with
  *  `data-shader-fragment`. A plain string is accepted for the single-shader case. */
 export interface ShaderRuntimeOptions {
-  /** 'host' (section background): the canvas sits behind the page content and cannot receive pointer events itself, so the
+  /** 'host' (section background or overlay): the canvas cannot receive pointer events itself, so the
    *  pointer is read from the section that contains it. Default 'canvas'. */
   pointerTarget?: 'canvas' | 'host';
 }
 
 export function shaderRuntime(fragmentSources: string | string[], rootExpression = 'document', options: ShaderRuntimeOptions = {}) {
   const sources = Array.isArray(fragmentSources) ? fragmentSources : [fragmentSources];
-  const pointerTarget = options.pointerTarget === 'host' ? "((canvas.closest('[data-sf-bg]') || canvas).parentElement || canvas)" : 'canvas';
+  const pointerTarget = options.pointerTarget === 'host' ? "((canvas.closest('[data-sf-bg],[data-sf-overlay]') || canvas).parentElement || canvas)" : 'canvas';
   return `
 (function (root) {
   const RigRuntime = ${rigRuntimeExpression()};
@@ -632,8 +632,8 @@ function exportedSettings(entry: { settings: InteractiveSettings; procedural: Pr
   };
 }
 
-function makeDocument(project: GradientProject, useMarkers = false, build: { background?: boolean } = {}) {
-  const layers = layeredOutput(project, { background: build.background });
+function makeDocument(project: GradientProject, useMarkers = false, build: { background?: boolean; overlay?: boolean } = {}) {
+  const layers = layeredOutput(project, { background: build.background, overlay: build.overlay });
   const defaultSettings = normalizeInteractiveSettings(project.shader);
   const visibleLayers = project.layers.filter(layer => layer.visible);
   const enabledLayers = visibleLayers.filter(layer => layer.shader?.enabled);
@@ -724,7 +724,7 @@ function makeDocument(project: GradientProject, useMarkers = false, build: { bac
       ? `data-shader-settings="__SHADER_CONFIG_${index}__" data-shader-fragment="${entry.fragmentIndex}" data-shader-palette="__SHADER_PALETTE_${index}__" data-shader-geometry="__SHADER_GEOMETRY_${index}__" data-shader-mesh-points="__SHADER_MESH_POINTS_${index}__" data-shader-mesh-base="__SHADER_MESH_BASE_${index}__" data-shader-lut="__SHADER_LUT_${index}__" data-shader-mix-settings="__SHADER_MIX_CONFIG_${index}__" data-shader-mix-lut="__SHADER_MIX_LUT_${index}__" data-shader-layer="__SHADER_LAYER_${index}__"`
       : `data-shader-settings="${escapeAttribute(exportedSettings(entry))}" data-shader-fragment="${entry.fragmentIndex}" data-shader-palette="${escapeAttribute(entry.adapter.palette)}" data-shader-geometry="${escapeAttribute(entry.adapter.geometry)}" data-shader-mesh-points="${escapeAttribute(entry.adapter.meshPoints)}" data-shader-mesh-base="${escapeAttribute(entry.adapter.meshBase)}" data-shader-lut="${paletteLut}" data-shader-mix-settings="${escapeAttribute(entry.layerMix)}" data-shader-mix-lut="${layerMixLut}" data-shader-layer="${escapeAttribute(entry.layerState)}"`;
     // a section background sits behind the page content, so it never takes pointer events itself (the runtime reads them from the section)
-    const canvas = `<canvas data-shader-canvas ${attributes} aria-hidden="true" style="position:absolute;inset:0;z-index:1;width:100%;height:100%;${build.background ? 'pointer-events:none' : 'pointer-events:auto;touch-action:pan-y'}"></canvas>`;
+    const canvas = `<canvas data-shader-canvas ${attributes} aria-hidden="true" style="position:absolute;inset:0;z-index:1;width:100%;height:100%;${build.background || build.overlay ? 'pointer-events:none' : 'pointer-events:auto;touch-action:pan-y'}"></canvas>`;
     if (row) {
       html = html.replace(row, `${row.replace(/">$/, ' gs-shader-export-layer">')}${canvas}`);
     } else {
@@ -971,14 +971,14 @@ export default function InteractiveGradientBackground({ settings, palette, geome
 `;
 }
 
-export function interactiveExports(project: GradientProject, rootExpression = 'document', build: { background?: boolean } = {}) {
+export function interactiveExports(project: GradientProject, rootExpression = 'document', build: { background?: boolean; overlay?: boolean } = {}) {
   const built = makeDocument(project, false, build);
   const note = built.palette.notes.map(message => `<!-- ${message.replace(/--/g, '—')} -->`).join('\n');
   return {
     html: `${note ? `${note}\n` : ''}${built.body}`,
     markup: `${note ? `${note}\n` : ''}${built.markup}`,
     stylesheet: built.stylesheet,
-    runtime: [shaderRuntime(built.fragmentSources, rootExpression, { pointerTarget: build.background ? 'host' : 'canvas' }), built.fieldScript].filter(Boolean).join('\n\n'),
+    runtime: [shaderRuntime(built.fragmentSources, rootExpression, { pointerTarget: build.background || build.overlay ? 'host' : 'canvas' }), built.fieldScript].filter(Boolean).join('\n\n'),
     javascript: interactiveJavaScriptExport(project),
     glsl: interactiveGlslExport(project),
     react: interactiveReactExport(project),

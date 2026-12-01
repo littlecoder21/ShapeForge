@@ -1,7 +1,7 @@
 import { effectDefs, layerCss, layerInnerHtml, ordinalNames, selectorFor, sizeDecls, type LayeredOptions } from './css';
 import { outputOf, type GradientProject } from './model';
 import { meshFieldScript } from './meshFieldExport';
-import { BG_ATTRIBUTE, backgroundRootCss, backgroundStageCss } from './backgroundOutput';
+import { BG_ATTRIBUTE, OVERLAY_ATTRIBUTE, backgroundRootCss, backgroundStageCss, overlayRootCss } from './backgroundOutput';
 
 /* ═══════════════════════════ Scaled-stage output ═══════════════════════════
  * The studio preview draws the gradient at its native canvas size (e.g. 1200 × 800 px) and scales that whole picture with
@@ -83,7 +83,7 @@ export function buildStageRuntime(rootSelector: string, canvasWidth: number): st
 }
 
 /** Same layers, names and per-layer CSS as `layeredOutput`, wrapped in the scaled stage. */
-export function stagedLayeredOutput(project: GradientProject, build: { background?: boolean } = {}) {
+export function stagedLayeredOutput(project: GradientProject, build: { background?: boolean; overlay?: boolean } = {}) {
   const out = outputOf(project), root = selectorFor(project), prefix = cssIdentifier(out.layerPrefix.trim(), 'layer');
   const names = ordinalNames(project, prefix, root.scope);
   const options: LayeredOptions = { rootSel: root.sel, names, pretty: true, comments: out.comments };
@@ -94,10 +94,12 @@ export function stagedLayeredOutput(project: GradientProject, build: { backgroun
   const stage = `${root.sel} > [${STAGE_ATTRIBUTE}]`;
 
   const rows = [...visible].reverse().map(l => `    <i class="${prefix} ${names.cls(l)}">${layerInnerHtml(l, project)}</i>`);
-  const html = `<div ${root.attr}${build.background ? ` ${BG_ATTRIBUTE}` : ''} aria-hidden="true">\n  <div ${STAGE_ATTRIBUTE}>\n${rows.join('\n')}${defs ? `\n    <svg width="0" height="0" style="position:absolute"><defs>${defs}</defs></svg>` : ''}\n  </div>\n</div>`;
+  const placement = build.background ? ` ${BG_ATTRIBUTE}` : build.overlay ? ` ${OVERLAY_ATTRIBUTE}` : '';
+  const html = `<div ${root.attr}${placement} aria-hidden="true">\n  <div ${STAGE_ATTRIBUTE}>\n${rows.join('\n')}${defs ? `\n    <svg width="0" height="0" style="position:absolute"><defs>${defs}</defs></svg>` : ''}\n  </div>\n</div>`;
 
   const comment = (text: string) => (out.comments ? `/* ${text} */\n` : '');
-  const percentHeightHost = out.includeSize && !out.responsive && out.height.unit === '%' ? 'html, body { height: 100%; margin: 0; }' : '';
+  const sectionLayer = !!build.background || !!build.overlay;
+  const percentHeightHost = !sectionLayer && out.includeSize && !out.responsive && out.height.unit === '%' ? 'html, body { height: 100%; margin: 0; }' : '';
   const rootDecls = [
     'position: relative', 'isolation: isolate', 'overflow: hidden',
     ...sizeDecls(project),
@@ -111,21 +113,23 @@ export function stagedLayeredOutput(project: GradientProject, build: { backgroun
     `width: ${w}px`, `height: var(--sf-h, ${h}px)`,
     'overflow: hidden', 'isolation: isolate',
     'transform-origin: 0 0', 'transform: scale(var(--sf-k, 1))',
-    ...(project.background ? [`background-color: ${project.background}`] : []),
+    ...(!build.overlay && project.background ? [`background-color: ${project.background}`] : []),
   ].map(x => `  ${x};`).join('\n')}\n}\n\n${root.sel} > :where([${STAGE_ATTRIBUTE}]) > .${prefix} {\n  position: absolute;\n  inset: 0;\n  pointer-events: none;\n}`;
 
-  const backgroundOptions = { comments: out.comments, staged: true, prefix };
+  const backgroundOptions = { comments: out.comments, staged: true, prefix, overlay: !!build.overlay };
   const css = [
     ...(build.background
       ? [backgroundRootCss(project, root.sel, backgroundOptions), backgroundStageCss(project, root.sel, STAGE_ATTRIBUTE, backgroundOptions)]
+      : build.overlay
+      ? [overlayRootCss(project, root.sel, backgroundOptions), backgroundStageCss(project, root.sel, STAGE_ATTRIBUTE, backgroundOptions)]
       : [percentHeightHost, rootRules, fallbackRules, stageRules]),
     ...[...visible].reverse().map(l => layerCss(l, project, options).replace(/\n  will-change: transform, opacity;/g, '')),
     ...(anyAnim ? [`${comment('Respect reduced-motion preferences')}@media (prefers-reduced-motion: reduce) {\n  ${root.sel} .${prefix} { animation: none; }\n}`] : []),
   ].filter(Boolean).join('\n\n');
 
   const fieldScript = meshFieldScript(project);
-  // the section background computes its scale in CSS, so only the live mesh-field repaint (if any) needs a script
-  const runtime = [build.background ? '' : buildStageRuntime(root.sel, w), fieldScript].filter(Boolean).join('\n\n');
+  // Section embeds compute their scale in CSS, so only a live mesh-field repaint (if any) needs a script.
+  const runtime = [sectionLayer ? '' : buildStageRuntime(root.sel, w), fieldScript].filter(Boolean).join('\n\n');
   return {
     html, css,
     runtime,

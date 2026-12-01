@@ -35,6 +35,30 @@ test('background package: custom class names and file names are honoured', () =>
   assert.match(pkg.css, /\.hero-glow \.glow-1/);
 });
 
+test('overlay package: transparent section layer is above content and has isolated names', () => {
+  const overlay = { ...project, background: '#123456' };
+  const pkg = buildCodeExportPackage(overlay, { mode: 'overlay', hostSelector: '.hero' });
+  assert.deepEqual(Object.keys(pkg.files).sort(), ['README.md', 'demo.html', 'gradient-overlay.css', 'gradient-overlay.html'].sort());
+  assert.match(pkg.html, /<div class="sf-overlay" data-sf-overlay aria-hidden="true">/);
+  assert.match(pkg.css, /z-index: 1 !important/);
+  assert.match(pkg.css, /\.sf-overlay \.sf-overlay-layer-1/);
+  assert.match(pkg.css, /:where\(\.hero\)/);
+  assert.doesNotMatch(pkg.css, /background-color: #123456/);
+  assert.match(pkg.files['README.md'], /transparent overlay/);
+});
+
+test('interactive shader overlays keep their overlay root and read pointer input from the host', () => {
+  const shaderProject = {
+    ...project,
+    shader: { ...project.shader!, enabled: true },
+    layers: [newLayer('linear', { shader: { enabled: true } })],
+  };
+  const pkg = buildCodeExportPackage(shaderProject, { mode: 'overlay' });
+  assert.match(pkg.html, /data-sf-overlay/);
+  assert.match(pkg.html, /data-shader-canvas[^>]*pointer-events:none/);
+  assert.match(pkg.javascript, /canvas\.closest\('\[data-sf-bg\],\[data-sf-overlay\]'\)/);
+});
+
 test('website and custom packages are unchanged by the background mode', () => {
   const website = buildCodeExportPackage(project, { mode: 'website' });
   assert.match(website.html, /<section class="gradient-canvas"/);

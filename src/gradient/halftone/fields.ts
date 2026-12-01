@@ -37,6 +37,9 @@ function falloff(kind: FieldConfig['falloff'], n: number, smooth: number): numbe
   return lerp(f, f * f * (3 - 2 * f), smooth);
 }
 
+/** the field falloff curve, shared with the warp stack: 1 at the centre → 0 at n = 1 */
+export const fieldFalloff = falloff;
+
 function rawField(f: FieldConfig, x: number, y: number, W: number, H: number, time: number, R: number): Raw {
   const cx = (f.x / 100) * W, cy = (f.y / 100) * H, dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy), n = d / R, ux = d > 1e-6 ? dx / d : 0, uy = d > 1e-6 ? dy / d : 0;
   const dir = f.direction * DEG, cd = Math.cos(dir), sd = Math.sin(dir), fo = falloff(f.falloff, n, f.smoothness), ph = f.phase / 360 + f.speed * time;

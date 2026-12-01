@@ -1,17 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Trash2, Upload } from 'lucide-react';
 import { Seg } from '../../../shared/controls';
 import { useStore } from '../../engine/store';
 import { newHalftoneLayer, usesHalftone } from '../../halftone/bridge';
-import { defaultDoc, normalizeDoc } from '../../halftone/defaults';
+import { defaultDoc, normalizeDoc, PATTERN_TYPES } from '../../halftone/defaults';
 import { docFromPreset, fromLegacyConfig, LEGACY_PAPER, presetById } from '../../halftone/presets';
 import { visualConfig } from '../../engine/visualBuilders';
 import { Empty, useStudio } from '../ui';
 import { ColorSection, InteractionSection, MotionSection } from './ColorMotion';
 import { AdvancedSection, LayersSection } from './LayersAdvanced';
 import { FieldsSection, MappingSection } from './MappingFields';
+import { RegionsSection } from './HybridRegions';
 import { PatternSection, ShapeSection } from './PatternShape';
 import { presetThumb, PresetsSection } from './Presets';
 import { Group, Note, Pick, Tog, useHalftone, usePersisted, type HT } from './kit';
+import { DensitySection, WarpSection } from './WarpDensity';
+import { readBackgroundFile } from '../../halftone/rasterLoader';
 import './halftone.css';
 
 /* ═══════════ Halftone Studio ═══════════
@@ -19,9 +23,9 @@ import './halftone.css';
  * already does with layers (undo, opacity, blend, effects, transform, masks, export) applies to a halftone too.
  */
 
-type Tab = 'presets' | 'pattern' | 'shape' | 'mapping' | 'fields' | 'color' | 'layers' | 'motion' | 'interact' | 'advanced';
+type Tab = 'presets' | 'pattern' | 'warp' | 'density' | 'regions' | 'shape' | 'mapping' | 'fields' | 'color' | 'layers' | 'motion' | 'interact' | 'advanced';
 const TABS: { id: Tab; label: string }[] = [
-  { id: 'presets', label: 'Presets' }, { id: 'pattern', label: 'Pattern' }, { id: 'shape', label: 'Shape' }, { id: 'mapping', label: 'Mapping' }, { id: 'fields', label: 'Fields' },
+  { id: 'presets', label: 'Presets' }, { id: 'pattern', label: 'Pattern' }, { id: 'warp', label: 'Warp' }, { id: 'density', label: 'Density' }, { id: 'regions', label: 'Regions' }, { id: 'shape', label: 'Shape' }, { id: 'mapping', label: 'Mapping' }, { id: 'fields', label: 'Fields' },
   { id: 'color', label: 'Color' }, { id: 'layers', label: 'Layers' }, { id: 'motion', label: 'Motion' }, { id: 'interact', label: 'Interact' }, { id: 'advanced', label: 'Advanced' },
 ];
 const QUICK = ['classic-black', 'cmyk-poster', 'white-on-black', 'stochastic-stipple', 'cmyk-mandala', 'riso-duotone'];
@@ -47,7 +51,7 @@ function Launcher() {
   useEffect(() => { const t = setTimeout(() => setReady(true), 0); return () => clearTimeout(t); }, []);
   return <div className="ht-launch" data-testid="ht-launcher">
     <h3>Halftone Studio</h3>
-    <p>Build print-style halftones: 38 dot patterns, morphing shapes, multi-ink CMYK with misregistration, fields, modulation and animation. A halftone is an ordinary layer, so opacity, blend modes, effects and exports all work with it.</p>
+    <p>Build print-style halftones: {PATTERN_TYPES.length} dot patterns, a warp stack, density zones you can paint, hybrid pattern blends, regions, morphing shapes, multi-ink CMYK with misregistration, fields, modulation and animation. A halftone is an ordinary layer, so opacity, blend modes, effects and exports all work with it.</p>
     <div className="ht-quick">
       {ready && QUICK.map(id => { const p = presetById(id); return p ? <button type="button" key={id} className="ht-quick-tile" onClick={() => create(id)}><img src={presetThumb(p)} alt="" width={168} height={112} /><span>{p.name}</span></button> : null; })}
     </div>
@@ -57,6 +61,33 @@ function Launcher() {
     </div>
     <Note>Select a halftone layer in the Layers tab to edit it here at any time.</Note>
   </div>;
+}
+
+function ImageBackground({ ht }: { ht: HT }) {
+  const file = useRef<HTMLInputElement>(null);
+  const [error, setError] = useState('');
+  const update = (imageData: string) => ht.editDoc(d => ({ ...d, paper: { ...d.paper, imageData } }), 'ht:paper:image');
+  const upload = async (file?: File) => {
+    if (!file) return;
+    try { setError(''); update(await readBackgroundFile(file)); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not read that image'); }
+  };
+  const imageData = ht.doc.paper.imageData ?? '';
+  return <Group title="Image background">
+    <input ref={file} type="file" accept="image/*,.svg" hidden data-testid="ht-background-image-input" onChange={e => { void upload(e.target.files?.[0]); e.target.value = ''; }} />
+    <button type="button" className="btn small" onClick={() => file.current?.click()}>
+      <Upload />{imageData ? 'Replace background image' : 'Choose background image'}
+    </button>
+    {imageData && <>
+      <img className="ht-preview-img" src={imageData} alt="Halftone image background preview" />
+      <Pick label="Image fit" value={ht.doc.paper.imageFit ?? 'cover'} options={[
+        { id: 'cover', label: 'Cover' }, { id: 'contain', label: 'Contain' }, { id: 'stretch', label: 'Stretch' },
+      ]} onChange={imageFit => ht.editDoc(d => ({ ...d, paper: { ...d.paper, imageFit } }), 'ht:paper:image-fit')} />
+      <button type="button" className="btn small" onClick={() => update('')}><Trash2 />Remove background image</button>
+    </>}
+    {error && <Note tone="warn">{error}</Note>}
+    <Note>The image sits behind the halftone dots. Transparent image areas reveal the paper colour; transparent-paper mode keeps those areas transparent.</Note>
+  </Group>;
 }
 
 function Studio({ ht }: { ht: HT }) {
@@ -83,6 +114,9 @@ function Studio({ ht }: { ht: HT }) {
     switch (tab) {
       case 'presets': return <PresetsSection ht={ht} />;
       case 'pattern': return <PatternSection ht={ht} adv={adv} />;
+      case 'warp': return <WarpSection ht={ht} />;
+      case 'density': return <DensitySection ht={ht} />;
+      case 'regions': return <RegionsSection ht={ht} />;
       case 'shape': return <ShapeSection ht={ht} adv={adv} />;
       case 'mapping': return <MappingSection ht={ht} adv={adv} />;
       case 'fields': return <FieldsSection ht={ht} adv={adv} />;
@@ -111,6 +145,7 @@ function Studio({ ht }: { ht: HT }) {
       <Tog label="Transparent background" checked={!doc.paper.enabled} onChange={transparent => editDoc(d => ({ ...d, paper: { ...d.paper, enabled: !transparent } }))} />
       <Note>Transparent paper reveals layers underneath. The mesh selection also samples that layer’s colours for the halftone dots.</Note>
     </Group>
+    <ImageBackground ht={ht} />
     <div className="ht-tabs" role="tablist" aria-label="Halftone sections">
       {TABS.map(t => <button key={t.id} type="button" role="tab" id={`ht-tab-${t.id}`} aria-selected={tab === t.id} aria-controls="ht-body" className={`ht-tab ${tab === t.id ? 'active' : ''}`} onClick={() => setTab(t.id)} data-testid={`ht-tab-${t.id}`}>{t.label}</button>)}
     </div>

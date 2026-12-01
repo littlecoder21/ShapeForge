@@ -24,6 +24,9 @@ import { outputOf, type GradientProject } from './model';
 export const BG_ATTRIBUTE = 'data-sf-bg';
 export const DEFAULT_BG_SELECTOR = 'sf-bg';
 export const DEFAULT_BG_LAYER_PREFIX = 'sf-layer';
+export const OVERLAY_ATTRIBUTE = 'data-sf-overlay';
+export const DEFAULT_OVERLAY_SELECTOR = 'sf-overlay';
+export const DEFAULT_OVERLAY_LAYER_PREFIX = 'sf-overlay-layer';
 
 /** The project with neutral default names swapped for namespaced ones (names the user typed themselves are kept). */
 export function backgroundProject(project: GradientProject): GradientProject {
@@ -34,6 +37,22 @@ export function backgroundProject(project: GradientProject): GradientProject {
       ...(project.output ?? {}),
       selector: !selector || selector === 'gradient-canvas' ? DEFAULT_BG_SELECTOR : output.selector,
       layerPrefix: !prefix || prefix === 'layer' ? DEFAULT_BG_LAYER_PREFIX : output.layerPrefix,
+    },
+  };
+}
+
+/** A section overlay gets distinct default names so it can coexist with a section background. */
+export function overlayProject(project: GradientProject): GradientProject {
+  const output = outputOf(project), selector = output.selector.trim(), prefix = output.layerPrefix.trim();
+  return {
+    ...project,
+    layers: project.layers.map(layer => layer.halftone
+      ? { ...layer, halftone: { ...layer.halftone, paper: { ...layer.halftone.paper, enabled: false } } }
+      : layer),
+    output: {
+      ...(project.output ?? {}),
+      selector: !selector || selector === 'gradient-canvas' ? DEFAULT_OVERLAY_SELECTOR : output.selector,
+      layerPrefix: !prefix || prefix === 'layer' ? DEFAULT_OVERLAY_LAYER_PREFIX : output.layerPrefix,
     },
   };
 }
@@ -59,7 +78,9 @@ export function backgroundHostCss(rootSel: string, hostSelector: string | undefi
   return `${note}${[rule(`:where(:has(> ${rootSel}))`), ...(host ? [rule(`:where(${host})`)] : [])].join('\n')}`;
 }
 
-export interface BackgroundCssOptions { comments: boolean; staged: boolean; prefix: string }
+export const overlayHostCss = backgroundHostCss;
+
+export interface BackgroundCssOptions { comments: boolean; staged: boolean; prefix: string; overlay?: boolean }
 
 /** The gradient's own box: out of flow, filling the section's padding box, behind its content. */
 export function backgroundRootCss(project: GradientProject, rootSel: string, o: BackgroundCssOptions): string {
@@ -78,6 +99,22 @@ export function backgroundRootCss(project: GradientProject, rootSel: string, o: 
   return `${root}\n\n${rootSel} > .${o.prefix} {\n${lines(['position: absolute', 'inset: 0', 'pointer-events: none'])}\n}`;
 }
 
+/** The overlay fills its host without taking space and is painted above the host's content. */
+export function overlayRootCss(_project: GradientProject, rootSel: string, o: BackgroundCssOptions): string {
+  const decls = [
+    'position: absolute !important', 'inset: 0 !important', 'z-index: 1 !important', 'display: block !important',
+    'box-sizing: border-box',
+    'width: auto !important', 'height: auto !important', 'min-width: 0 !important', 'min-height: 0 !important', 'max-width: none !important', 'max-height: none !important',
+    'margin: 0 !important', 'padding: 0 !important', 'border: 0 !important',
+    'overflow: hidden', 'border-radius: inherit', 'isolation: isolate', 'pointer-events: none !important',
+    ...(o.staged ? ['container-type: size'] : []),
+  ];
+  const comment = o.comments ? '/* Section overlay: out of flow, fills the section, sits above its content */\n' : '';
+  const root = `${comment}${rootSel} {\n${lines(decls)}\n}`;
+  if (o.staged) return root;
+  return `${root}\n\n${rootSel} > .${o.prefix} {\n${lines(['position: absolute', 'inset: 0', 'pointer-events: none'])}\n}`;
+}
+
 /** The scaled stage inside the background box. The box's size comes from the section, so the scale is computed in CSS from the box
  *  itself (container units); browsers that cannot do that fall back to the plain, unscaled fill. */
 export function backgroundStageCss(project: GradientProject, rootSel: string, stageAttr: string, o: BackgroundCssOptions): string {
@@ -85,7 +122,7 @@ export function backgroundStageCss(project: GradientProject, rootSel: string, st
   const scale = `scale(tan(atan2(100cqw, ${w}px)))`;
   const stage = `${rootSel} > [${stageAttr}]`;
   const comment = (text: string) => (o.comments ? `/* ${text} */\n` : '');
-  const plain = ['position: absolute', 'top: 0', 'left: 0', 'width: 100%', 'height: 100%', 'overflow: hidden', 'isolation: isolate', ...(project.background ? [`background-color: ${project.background}`] : [])];
+  const plain = ['position: absolute', 'top: 0', 'left: 0', 'width: 100%', 'height: 100%', 'overflow: hidden', 'isolation: isolate', ...(!o.overlay && project.background ? [`background-color: ${project.background}`] : [])];
   return [
     `${comment(`Stage: the layers are built at the native ${w} px canvas width and scaled to the section, like the studio preview`)}${stage} {\n${lines(plain)}\n}`,
     `${comment('Where CSS can compute the scale (container units + tan(atan2())), the stage is scaled to the section; its height follows the section')}@supports (transform: ${scale}) {\n  ${rootSel} { --sf-k: tan(atan2(100cqw, ${w}px)); }\n  ${stage} {\n${lines(['width: ' + w + 'px', 'height: calc(100cqh / var(--sf-k))', 'transform-origin: 0 0', 'transform: scale(var(--sf-k))']).replace(/^/gm, '  ')}\n  }\n}`,

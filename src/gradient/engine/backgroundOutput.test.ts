@@ -5,7 +5,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newLayer, newProject, outputOf } from './model';
-import { BG_ATTRIBUTE, DEFAULT_BG_LAYER_PREFIX, DEFAULT_BG_SELECTOR, backgroundHostCss, backgroundProject, backgroundRootCss, backgroundStageCss, sanitizeHostSelector } from './backgroundOutput';
+import { defaultDoc } from '../halftone/defaults';
+import { BG_ATTRIBUTE, DEFAULT_BG_LAYER_PREFIX, DEFAULT_BG_SELECTOR, DEFAULT_OVERLAY_LAYER_PREFIX, DEFAULT_OVERLAY_SELECTOR, backgroundHostCss, backgroundProject, backgroundRootCss, backgroundStageCss, overlayProject, overlayRootCss, sanitizeHostSelector } from './backgroundOutput';
 
 const project = newProject({ canvas: { w: 1200, h: 800 }, layers: [newLayer('linear')] });
 
@@ -17,6 +18,19 @@ test('default names are namespaced, names the author typed are kept', () => {
   assert.equal(outputOf(custom).selector, 'hero-glow');
   assert.equal(outputOf(custom).layerPrefix, 'glow');
   assert.equal(outputOf(project).selector, 'gradient-canvas', 'the source project is not mutated');
+});
+
+test('overlay defaults are distinct and make halftone paper transparent without mutating the source', () => {
+  const doc = defaultDoc();
+  const source = { ...project, layers: [newLayer('linear', { halftone: doc })] };
+  const overlay = overlayProject(source);
+  assert.equal(outputOf(overlay).selector, DEFAULT_OVERLAY_SELECTOR);
+  assert.equal(outputOf(overlay).layerPrefix, DEFAULT_OVERLAY_LAYER_PREFIX);
+  assert.equal(overlay.layers[0].halftone?.paper.enabled, false);
+  assert.equal(source.layers[0].halftone?.paper.enabled, doc.paper.enabled);
+  const css = overlayRootCss(overlay, '.sf-overlay', { comments: false, staged: false, prefix: DEFAULT_OVERLAY_LAYER_PREFIX });
+  assert.match(css, /z-index: 1 !important/);
+  assert.doesNotMatch(css, /background-color:/);
 });
 
 test('a section selector is accepted only as plain selector syntax', () => {

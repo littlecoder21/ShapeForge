@@ -5,8 +5,9 @@ import { defaultDeform, normalizeLayer, PATTERN_TYPES, SHAPE_TYPES } from '../..
 import { clamp } from '../../halftone/math';
 import { PATTERN_INFO, PATTERN_TYPE_DEFAULTS } from '../../halftone/patterns';
 import { renderHalftoneCanvas } from '../../halftone/render';
-import { DEFORM_TYPES, type DeformItem, type PatternConfig, type PatternParam, type PatternType, type ShapeConfig, type ShapeType } from '../../halftone/types';
+import { DEFORM_TYPES, MORPH_DRIVES, SHAPE_ORIENTATIONS, type DeformItem, type PatternConfig, type PatternParam, type PatternType, type ShapeConfig, type ShapeType } from '../../halftone/types';
 import CurveEditor from './CurveEditor';
+import { BehaviorGroup, ComposeGroup } from './HybridRegions';
 import { Group, Note, Num, Pick, TextField, Tog, opts, titleCase, type HT } from './kit';
 
 /* ═══════════ Pattern section ═══════════ */
@@ -23,6 +24,7 @@ const PARAMS: Record<PatternParam, { label: string; min: number; max: number; st
   axes: { label: 'Axes', min: 2, max: 8, step: 1, def: 3 }, curvature: { label: 'Curvature', min: -2, max: 2, step: 0.05, def: 0.4 },
   relax: { label: 'Relaxation', min: 0, max: 6, step: 1, def: 2 }, mirror: { label: 'Mirror', min: 0, max: 1, step: 1, def: 1 },
   bias: { label: 'Bias', min: -1, max: 1, step: 0.05, def: 0 }, hybrid: { label: 'Hybrid', min: 0, max: 1, step: 0.01, def: 0.5 },
+  minDistance: { label: 'Minimum distance', min: 0, max: 1.5, step: 0.01, unit: '×', def: 0.8 },
 };
 
 const patternOptions = PATTERN_TYPES.map(id => ({ id, label: PATTERN_INFO[id].label, group: PATTERN_INFO[id].group }));
@@ -88,7 +90,7 @@ export function PatternSection({ ht, adv }: { ht: HT; adv: boolean }) {
   return <div className="ht-sec" data-testid="ht-pattern">
     <Pick label="Pattern type" value={p.type} options={patternOptions} groups onChange={setType} />
     <Note>{info.blurb}</Note>
-    <button type="button" className="btn small" onClick={() => setGallery(g => !g)} aria-expanded={gallery}>{gallery ? 'Hide pattern gallery' : 'Browse all 38 patterns'}</button>
+    <button type="button" className="btn small" onClick={() => setGallery(g => !g)} aria-expanded={gallery}>{gallery ? 'Hide pattern gallery' : `Browse all ${PATTERN_TYPES.length} patterns`}</button>
     {gallery && <PatternGrid value={p.type} onPick={t => { setType(t); setGallery(false); }} />}
 
     <Group title="Layout" hint={info.usesTone ? 'follows the source' : undefined}>
@@ -111,10 +113,13 @@ export function PatternSection({ ht, adv }: { ht: HT; adv: boolean }) {
       <Num label="Jitter" value={p.jitter} min={0} max={2} step={0.01} def={0} onChange={jitter => set({ jitter })} hint="Random displacement of each dot, in grid cells." />
       {adv && <>
         <Num label="Randomness" value={p.randomness} min={0} max={1} step={0.01} def={0} onChange={randomness => set({ randomness })} />
+        {!info.params.includes('minDistance') && <Num label="Minimum dot distance" value={p.minDistance} min={0} max={1.5} step={0.01} unit="×" def={0} onChange={minDistance => set({ minDistance })} hint="Removes dots that sit closer than this fraction of the spacing to a dot already kept (0 = off). Works with every pattern and never adds dots." />}
         <Num label="Size jitter" value={p.sizeJitter} min={0} max={1} step={0.01} def={0} onChange={sizeJitter => set({ sizeJitter })} />
         <Num label="Rotation jitter" value={p.rotationJitter} min={0} max={180} step={1} unit="°" def={0} onChange={rotationJitter => set({ rotationJitter })} />
       </>}
     </Group>
+
+    <ComposeGroup ht={ht} />
 
     {adv && <Group title="Placement">
       <Num label="Pattern scale" value={p.scale} min={0.1} max={8} step={0.05} def={1} onChange={scale => set({ scale })} />
@@ -196,7 +201,7 @@ export function ShapeSection({ ht, adv }: { ht: HT; adv: boolean }) {
       <Num label="Width" value={s.width} min={0.05} max={6} step={0.01} def={1} onChange={width => set({ width })} hint="Stretches the shape horizontally (× dot size)." />
       <Num label="Height" value={s.height} min={0.05} max={6} step={0.01} def={1} onChange={height => set({ height })} />
       <Num label="Rotation" value={s.rotation} min={-360} max={360} step={1} unit="°" def={0} onChange={rotation => set({ rotation })} />
-      <Pick label="Orientation" value={s.orientation} options={opts(['fixed', 'pattern', 'tone', 'radial', 'tangent', 'random'] as const)} onChange={orientation => set({ orientation })} />
+      <Pick label="Orientation" value={s.orientation} options={SHAPE_ORIENTATIONS.map(o => ({ id: o.id, label: o.label }))} onChange={orientation => set({ orientation })} />
       {polygonish && <Num label="Sides" value={s.sides} min={3} max={24} step={1} def={6} onChange={sides => set({ sides })} />}
       {starry && <><Num label="Points" value={s.points} min={3} max={24} step={1} def={5} onChange={points => set({ points })} /><Num label="Inner radius" value={s.innerRatio} min={0.05} max={0.95} step={0.01} def={0.45} onChange={innerRatio => set({ innerRatio })} /></>}
       {has(['radiating'], s.type) && <Num label="Arms" value={s.arms} min={3} max={32} step={1} def={8} onChange={arms => set({ arms })} />}
@@ -207,6 +212,8 @@ export function ShapeSection({ ht, adv }: { ht: HT; adv: boolean }) {
       {adv && <><Num label="Roundness" value={s.roundness} min={0} max={1} step={0.01} def={0} onChange={roundness => set({ roundness })} /><Num label="Smoothness" value={s.smoothness} min={0} max={1} step={0.01} def={0.5} onChange={smoothness => set({ smoothness })} /></>}
     </Group>
 
+    <BehaviorGroup ht={ht} adv={adv} />
+
     {s.type === 'custom-svg' && <Group title="Custom SVG path"><TextField label="Path data (d attribute)" value={s.customPath} multiline onCommit={customPath => set({ customPath })} placeholder="M0 -50L50 40L-50 40Z" /><Note>Any SVG path: lines, curves and arcs are flattened. The outline is fitted into the dot box automatically.</Note></Group>}
     {s.type === 'custom-polygon' && <Group title="Custom polygon"><PolygonEditor points={s.customPoints} disabled={ht.locked} onChange={customPoints => set({ customPoints }, 'ht:shape:poly')} /></Group>}
 
@@ -215,7 +222,7 @@ export function ShapeSection({ ht, adv }: { ht: HT; adv: boolean }) {
       {s.morph.enabled && <>
         <Pick label="Morph target" value={s.morph.target} options={shapeOptions} groups onChange={target => setMorph({ target })} />
         <Num label="Amount" value={s.morph.amount} min={0} max={1} step={0.01} def={0.5} onChange={amount => setMorph({ amount })} />
-        <Pick label="Driven by" value={s.morph.drive} options={[{ id: 'constant', label: 'Constant' }, { id: 'tone', label: 'Tone (dark → light)' }, { id: 'radial', label: 'Distance from centre' }, { id: 'random', label: 'Random per dot' }, { id: 'index', label: 'Pattern index' }]} onChange={drive => setMorph({ drive })} />
+        <Pick label="Driven by" value={s.morph.drive} options={MORPH_DRIVES.map(o => ({ id: o.id, label: o.label }))} onChange={drive => setMorph({ drive })} />
         {adv && <Num label="Per-dot variation" value={s.morph.variation} min={0} max={1} step={0.01} def={0} onChange={variation => setMorph({ variation })} />}
         {adv && <CurveEditor title="Morph curve" curve={s.morph.curve} onChange={curve => setMorph({ curve })} disabled={ht.locked} />}
       </>}

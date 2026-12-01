@@ -1,5 +1,6 @@
 import { clamp, curlNoise, DEG, fbm, hash2, lerp, mulberry32, TAU } from './math';
 import type { PatternConfig, PatternInfo, PatternType } from './types';
+import type { PointWarp } from './warp';
 
 /* ═══════════ Pattern engine ═══════════
  * Decides WHERE halftone elements go. It knows nothing about shapes, colours or tone mapping: it returns a set of
@@ -21,6 +22,8 @@ export interface PointSet {
   capped: boolean;
   /** the spacing multiplier that had to be applied to stay under the element cap (1 = none) */
   inflate: number;
+  /** index of the first infill point (finer dots that only appear where the density engine asks for more than 1) */
+  infill?: number;
 }
 
 export interface PatternContext {
@@ -29,10 +32,14 @@ export interface PatternContext {
   weight?: (x: number, y: number) => number;
   /** vector at a position, for the vector-field pattern */
   flow?: (x: number, y: number) => [number, number];
+  /** warp applied to every generated point (pattern-independent) */
+  warp?: PointWarp | null;
 }
 
 class Builder {
   x: number[] = []; y: number[] = []; p: number[] = []; a: number[] = []; u: number[] = [];
+  /** optional explicit rank per point (progressive patterns rank by insertion order); otherwise ranks are hashed */
+  rk: number[] = [];
   constructor(readonly cap: number) {}
   get full() { return this.x.length >= this.cap; }
   push(x: number, y: number, pitch: number, ang = 0, u = 0) {
@@ -83,6 +90,10 @@ export const PATTERN_INFO: Record<PatternType, PatternInfo> = {
   fractal: { label: 'Fractal (Sierpiński carpet)', group: 'Experimental', blurb: 'A self-similar carpet of dots.', params: ['spacingX', 'iterations', 'rotation'], labels: lbl({ iterations: 'Recursion depth' }) },
   'multi-axis': { label: 'Multi-axis', group: 'Experimental', blurb: 'Several line lattices at evenly spread angles.', params: ['spacingX', 'spacingY', 'axes', 'rotation'] },
   hybrid: { label: 'Hybrid', group: 'Experimental', blurb: 'Two patterns blended through a noise mask.', params: ['spacingX', 'hybrid', 'rotation'] },
+  poisson: { label: 'Poisson disk (blue noise)', group: 'Organic', blurb: 'Even, natural scatter: every dot keeps a minimum distance from all the others, so nothing clumps or touches.', params: ['spacingX', 'minDistance'] },
+  'lloyd-weighted': { label: 'Relaxed stipple (weighted Lloyd)', group: 'Organic', blurb: 'Dots migrate toward the dark parts of the source and settle into an even stipple. More passes = smoother.', params: ['spacingX', 'bias', 'relax'], usesTone: true, labels: lbl({ spacingX: 'Base spacing', bias: 'Density contrast', relax: 'Relaxation passes' }) },
+  progressive: { label: 'Progressive blue noise', group: 'Organic', blurb: 'Dots are placed one at a time, each as far from the others as possible — lowering Density removes dots evenly, never in clumps.', params: ['spacingX'] },
+  quadtree: { label: 'Adaptive quadtree', group: 'Grid', blurb: 'A grid that subdivides where the source is dark: big cells in the light, fine cells in the detail.', params: ['spacingX', 'iterations', 'bias', 'rotation'], usesTone: true, labels: lbl({ spacingX: 'Finest cell', iterations: 'Subdivision levels', bias: 'Subdivide more / less' }) },
 };
 
 /** Values that make a freshly selected pattern type look right (applied by the UI when the type changes). */
@@ -96,6 +107,7 @@ export const PATTERN_TYPE_DEFAULTS: Partial<Record<PatternType, Partial<PatternC
   hex: { rotation: 0 }, isometric: { rotation: 0 }, staggered: { rotation: 0 }, diamond: { rotation: 0 }, rotated: { rotation: 30, skew: 12 },
   stochastic: { spacingX: 7, bias: 0.6, rotation: 0 }, 'weighted-random': { rotation: 0, bias: 0 }, clustered: { clusters: 36, rotation: 0 }, 'organic-cluster': { frequency: 3, amplitude: 60, rotation: 0 },
   'noise-dist': { frequency: 4, amplitude: 60, rotation: 0 }, voronoi: { relax: 2, rotation: 0 }, cellular: { rotation: 0 }, random: { rotation: 0 },
+  poisson: { spacingX: 14, rotation: 0 }, 'lloyd-weighted': { spacingX: 8, bias: 0.5, relax: 3, rotation: 0 }, progressive: { spacingX: 10, rotation: 0 }, quadtree: { spacingX: 7, iterations: 3, bias: 0, rotation: 0 },
 };
 
 /* ───────────── geometry helpers ───────────── */
@@ -226,6 +238,95 @@ function lloyd(xs: number[], ys: number[], W: number, H: number, passes: number)
     }
     for (let i = 0; i < n; i++) if (cnt[i] > 0) { xs[i] = lerp(xs[i], sx[i] / cnt[i], 0.9); ys[i] = lerp(ys[i], sy[i] / cnt[i], 0.9); }
   }
+}
+
+
+/** Weighted Lloyd relaxation: every point moves to the weight-centroid of its Voronoi cell, so dots settle evenly while
+ *  gathering where the weight is high. Weights are sampled once on a grid (sampling the source is the expensive part). */
+function lloydWeighted(xs: number[], ys: number[], W: number, H: number, margin: number, passes: number, weight: ((x: number, y: number) => number) | undefined, expo: number) {
+  const n = xs.length;
+  if (n < 3) return;
+  const x0 = -margin, y0 = -margin, w = W + 2 * margin, h = H + 2 * margin;
+  const avg = Math.sqrt((w * h) / n), cs = Math.max(4, avg * 1.2), gw = Math.ceil(w / cs) + 1, gh = Math.ceil(h / cs) + 1;
+  let step = Math.max(2, avg / 3);
+  while ((w / step) * (h / step) > 360000) step *= 1.25;
+  const nx = Math.ceil(w / step), ny = Math.ceil(h / step), sw = new Float32Array(nx * ny);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) sw[j * nx + i] = weight ? Math.pow(Math.max(0.03, clamp(weight(x0 + (i + 0.5) * step, y0 + (j + 0.5) * step))), expo) : 1;
+  const head = new Int32Array(gw * gh), next = new Int32Array(n), accX = new Float64Array(n), accY = new Float64Array(n), accW = new Float64Array(n);
+  for (let pass = 0; pass < passes; pass++) {
+    head.fill(-1); accX.fill(0); accY.fill(0); accW.fill(0);
+    for (let i = 0; i < n; i++) {
+      const gx = clamp(Math.floor((xs[i] - x0) / cs), 0, gw - 1), gy = clamp(Math.floor((ys[i] - y0) / cs), 0, gh - 1), k = gy * gw + gx;
+      next[i] = head[k]; head[k] = i;
+    }
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const x = x0 + (i + 0.5) * step, y = y0 + (j + 0.5) * step, gx = clamp(Math.floor((x - x0) / cs), 0, gw - 1), gy = clamp(Math.floor((y - y0) / cs), 0, gh - 1);
+      let best = -1, bd = Infinity;
+      for (let ring = 1; ring <= 3 && best < 0; ring++) {
+        for (let cj = Math.max(0, gy - ring); cj <= Math.min(gh - 1, gy + ring); cj++) for (let ci = Math.max(0, gx - ring); ci <= Math.min(gw - 1, gx + ring); ci++) {
+          for (let id = head[cj * gw + ci]; id >= 0; id = next[id]) { const d = (xs[id] - x) ** 2 + (ys[id] - y) ** 2; if (d < bd) { bd = d; best = id; } }
+        }
+      }
+      if (best >= 0) { const wv = sw[j * nx + i]; accX[best] += x * wv; accY[best] += y * wv; accW[best] += wv; }
+    }
+    for (let i = 0; i < n; i++) if (accW[i] > 0) { xs[i] = lerp(xs[i], accX[i] / accW[i], 0.9); ys[i] = lerp(ys[i], accY[i] / accW[i], 0.9); }
+  }
+}
+
+/** Mitchell best-candidate sampling: every new point is the candidate farthest from all existing points. Points are
+ *  ranked by insertion order, so keeping the first k of them is always an evenly spread (blue-noise) subset. */
+function progressive(pb: Builder, W: number, H: number, margin: number, total: number, rng: () => number) {
+  const x0 = -margin, y0 = -margin, w = W + 2 * margin, h = H + 2 * margin;
+  const avg = Math.sqrt((w * h) / Math.max(1, total)), gw = Math.ceil(w / avg) + 1, gh = Math.ceil(h / avg) + 1;
+  if (gw * gh > 4_000_000) return;
+  const head = new Int32Array(gw * gh).fill(-1), next = new Int32Array(total), px = new Float64Array(total), py = new Float64Array(total);
+  const cand = 10;
+  const nearest = (x: number, y: number, count: number): number => {
+    const gx = clamp(Math.floor((x - x0) / avg), 0, gw - 1), gy = clamp(Math.floor((y - y0) / avg), 0, gh - 1);
+    let best = Infinity;
+    for (let ring = 0; ring <= Math.max(gw, gh); ring++) {
+      for (let cj = gy - ring; cj <= gy + ring; cj++) {
+        if (cj < 0 || cj >= gh) continue;
+        const edgeRow = cj === gy - ring || cj === gy + ring;
+        for (let ci = gx - ring; ci <= gx + ring; ci += edgeRow ? 1 : Math.max(1, 2 * ring)) {
+          if (ci < 0 || ci >= gw) continue;
+          for (let id = head[cj * gw + ci]; id >= 0; id = next[id]) { const d = (px[id] - x) ** 2 + (py[id] - y) ** 2; if (d < best) best = d; }
+        }
+      }
+      if (best < Infinity && Math.sqrt(best) <= ring * avg) break;
+      if (count === 0) break;
+    }
+    return best;
+  };
+  for (let i = 0; i < total && !pb.full; i++) {
+    let bx = 0, by = 0, bd = -1;
+    for (let c = 0; c < (i === 0 ? 1 : cand); c++) {
+      const x = x0 + rng() * w, y = y0 + rng() * h, d = i === 0 ? 1 : nearest(x, y, i);
+      if (d > bd) { bd = d; bx = x; by = y; }
+    }
+    px[i] = bx; py[i] = by;
+    const k = clamp(Math.floor((by - y0) / avg), 0, gh - 1) * gw + clamp(Math.floor((bx - x0) / avg), 0, gw - 1);
+    next[i] = head[k]; head[k] = i;
+    const r = i / total;
+    pb.push(bx, by, avg, 0, r); pb.rk.push(r);
+  }
+}
+
+/** Adaptive quadtree: big cells where the weight is low, subdivided down to `fine` where it is high. One dot per leaf. */
+function quadtree(pb: Builder, f: Frame, fine: number, depth: number, margin: number, bias: number, weight: ((x: number, y: number) => number) | undefined) {
+  const b = localBounds(f, margin), root = fine * 2 ** depth, ang = Math.atan2(f.sin, f.cos);
+  const thr = (L: number) => clamp(((depth - L + 0.5) / (depth + 1)) * 0.9 - bias * 0.2, 0.02, 0.97);
+  const wAt = (lx: number, ly: number) => { const [x, y] = toWorld(f, lx, ly); return weight ? clamp(weight(x, y)) : 0.5; };
+  const visit = (lx: number, ly: number, size: number, L: number) => {
+    if (pb.full) return;
+    const q = size / 4, c = size / 2;
+    const w = L > 0 ? (wAt(lx + c, ly + c) * 2 + wAt(lx + q, ly + q) + wAt(lx + c + q, ly + q) + wAt(lx + q, ly + c + q) + wAt(lx + c + q, ly + c + q)) / 6 : 0;
+    if (L > 0 && w > thr(L)) { const hs = size / 2; visit(lx, ly, hs, L - 1); visit(lx + hs, ly, hs, L - 1); visit(lx, ly + hs, hs, L - 1); visit(lx + hs, ly + hs, hs, L - 1); return; }
+    const [x, y] = toWorld(f, lx + c, ly + c);
+    pb.push(x, y, size, ang, L / Math.max(1, depth));
+  };
+  const i0 = Math.floor(b.x0 / root), i1 = Math.ceil(b.x1 / root), j0 = Math.floor(b.y0 / root), j1 = Math.ceil(b.y1 / root);
+  for (let j = j0; j < j1; j++) for (let i = i0; i < i1; i++) visit(i * root, j * root, root, depth);
 }
 
 /** Trace streamlines through a direction field and drop points at a fixed arc length. */
@@ -369,6 +470,30 @@ function core(cfg: PatternConfig, ctx: PatternContext, sx: number, sy: number, r
         return lerp(rHi, rLo, Math.pow(w, 0.9));
       };
       bridson(pb, W, H, rLo, rHi, radiusAt, rng, margin);
+      break;
+    }
+    case 'poisson': {
+      const r = Math.max(1.5, sx * 0.92);
+      bridson(pb, W, H, r, r, () => r, rng, margin);
+      break;
+    }
+    case 'lloyd-weighted': {
+      const contrast = 0.35 + 0.6 * clamp(cfg.bias, 0, 1), rLo = Math.max(1.5, sx * (1 - contrast * 0.62)), rHi = sx * (1 + contrast * 1.4);
+      const radiusAt = (x: number, y: number) => lerp(rHi, rLo, Math.pow(ctx.weight ? clamp(ctx.weight(x, y)) : 0.5, 0.9));
+      const start = new Builder(pb.cap);
+      bridson(start, W, H, rLo, rHi, radiusAt, rng, margin);
+      const xs = start.x.slice(), ys = start.y.slice();
+      lloydWeighted(xs, ys, W, H, margin, Math.max(1, cfg.relax), ctx.weight, 1 + 2 * clamp(cfg.bias, 0, 1));
+      for (let i = 0; i < xs.length; i++) pb.push(xs[i], ys[i], radiusAt(xs[i], ys[i]), 0, 0);
+      break;
+    }
+    case 'progressive': {
+      const total = Math.min(pb.cap, Math.round(((W + 2 * margin) * (H + 2 * margin)) / (sx * sy)));
+      progressive(pb, W, H, margin, total, rng);
+      break;
+    }
+    case 'quadtree': {
+      quadtree(pb, frame, Math.min(sx, sy), clamp(Math.round(cfg.iterations), 1, 5), margin, cfg.bias, ctx.weight);
       break;
     }
     case 'clustered': {
@@ -598,26 +723,89 @@ export function estimateCount(cfg: PatternConfig, W: number, H: number, sx: numb
   return (area / (sx * sy)) * sub * mult;
 }
 
+const emptySet = (n: number, capped: boolean, inflate: number): PointSet => ({ n, x: new Float32Array(n), y: new Float32Array(n), pitch: new Float32Array(n), ang: new Float32Array(n), u: new Float32Array(n), rank: new Float32Array(n), capped, inflate });
+
+/** Drop points that sit closer than `minDistance × local pitch` to a point of lower rank (deterministic, rank-ordered). */
+export function enforceMinDistance(set: PointSet, minDistance: number): PointSet {
+  if (minDistance <= 0 || set.n < 2) return set;
+  let sum = 0, maxP = 0;
+  for (let i = 0; i < set.n; i++) { sum += set.pitch[i]; if (set.pitch[i] > maxP) maxP = set.pitch[i]; }
+  const g = Math.max(2, (sum / set.n) * minDistance), cells = new Map<number, number[]>(), key = (i: number, j: number) => j * 100003 + i;
+  const order = Array.from({ length: set.n }, (_, i) => i).sort((a, b) => set.rank[a] - set.rank[b] || a - b);
+  const kept: number[] = [], reach = Math.ceil((maxP * minDistance) / g);
+  for (const i of order) {
+    const x = set.x[i], y = set.y[i], gx = Math.floor(x / g), gy = Math.floor(y / g);
+    let ok = true;
+    for (let j = gy - reach; j <= gy + reach && ok; j++) for (let k = gx - reach; k <= gx + reach && ok; k++) {
+      const list = cells.get(key(k, j));
+      if (!list) continue;
+      for (const o of list) { const d = minDistance * 0.5 * (set.pitch[i] + set.pitch[o]); if ((set.x[o] - x) ** 2 + (set.y[o] - y) ** 2 < d * d) { ok = false; break; } }
+    }
+    if (!ok) continue;
+    kept.push(i);
+    const kk = key(gx, gy), l = cells.get(kk); if (l) l.push(i); else cells.set(kk, [i]);
+  }
+  if (kept.length === set.n) return set;
+  kept.sort((a, b) => a - b);
+  const out = emptySet(kept.length, set.capped, set.inflate);
+  kept.forEach((i, k) => { out.x[k] = set.x[i]; out.y[k] = set.y[i]; out.pitch[k] = set.pitch[i]; out.ang[k] = set.ang[i]; out.u[k] = set.u[i]; out.rank[k] = set.rank[i]; });
+  return out;
+}
+
+/** Apply a warp to every point of a set, then keep only what can be seen (a little beyond the canvas edge). */
+export function warpSet(set: PointSet, warp: PointWarp, W: number, H: number, margin: number): PointSet {
+  const t = new Float64Array(4), keep: number[] = [];
+  const x = new Float32Array(set.n), y = new Float32Array(set.n), p = new Float32Array(set.n), a = new Float32Array(set.n);
+  for (let i = 0; i < set.n; i++) {
+    warp.frame(set.x[i], set.y[i], set.pitch[i], t);
+    x[i] = t[0]; y[i] = t[1]; p[i] = set.pitch[i] * t[2]; a[i] = set.ang[i] + t[3];
+    if (x[i] >= -margin && x[i] <= W + margin && y[i] >= -margin && y[i] <= H + margin) keep.push(i);
+  }
+  const out = emptySet(keep.length, set.capped, set.inflate);
+  keep.forEach((i, k) => { out.x[k] = x[i]; out.y[k] = y[i]; out.pitch[k] = p[i]; out.ang[k] = a[i]; out.u[k] = set.u[i]; out.rank[k] = set.rank[i]; });
+  return out;
+}
+
 function generateTile(cfg: PatternConfig, ctx: PatternContext): PointSet {
   const { W, H } = ctx;
   const scale = Math.max(0.1, cfg.scale);
   let sx = Math.max(2, cfg.spacingX * scale), sy = Math.max(2, (cfg.uniform ? cfg.spacingX : cfg.spacingY) * scale);
+  const warp = ctx.warp ?? null;
+  // a warp can pull points in from outside the canvas, so the pattern is generated over a padded area and shifted back
+  const pad = warp ? Math.min(Math.ceil(warp.maxDisplacement * 1.15), Math.max(W, H) * 0.6) : 0;
+  const PW = W + 2 * pad, PH = H + 2 * pad;
   let inflate = 1;
-  const est = estimateCount(cfg, W, H, sx, sy);
+  const est = estimateCount(cfg, PW, PH, sx, sy);
   if (est > ctx.maxElements * 1.05) { inflate = Math.sqrt(est / ctx.maxElements); sx *= inflate; sy *= inflate; }
 
   const rot = cfg.rotation * DEG;
-  const frame: Frame = { ox: (cfg.originX / 100) * W + cfg.offsetX, oy: (cfg.originY / 100) * H + cfg.offsetY, cos: Math.cos(rot), sin: Math.sin(rot), W, H };
+  const frame: Frame = { ox: (cfg.originX / 100) * W + cfg.offsetX + pad, oy: (cfg.originY / 100) * H + cfg.offsetY + pad, cos: Math.cos(rot), sin: Math.sin(rot), W: PW, H: PH };
   const pb = new Builder(ctx.maxElements);
   const rng = mulberry32(cfg.seed * 7919 + 13);
-  core(cfg, ctx, sx, sy, rng, frame, pb, cfg.type);
+  let pctx: PatternContext = ctx;
+  if (warp || pad) {
+    // tone / flow are sampled where a dot will END UP (after the warp), so dots keep following the image
+    const t = new Float64Array(2), w0 = ctx.weight, f0 = ctx.flow;
+    pctx = {
+      ...ctx, W: PW, H: PH,
+      weight: w0 ? (x, y) => { if (warp) { warp.point(x - pad, y - pad, t); return w0(t[0], t[1]); } return w0(x - pad, y - pad); } : undefined,
+      flow: f0 ? (x, y) => { if (warp) { warp.point(x - pad, y - pad, t); return f0(t[0], t[1]); } return f0(x - pad, y - pad); } : undefined,
+    };
+  }
+  core(cfg, pctx, sx, sy, rng, frame, pb, cfg.type);
+  if (pad) for (let i = 0; i < pb.x.length; i++) { pb.x[i] -= pad; pb.y[i] -= pad; }
+  const n0 = pb.x.length;
+  if (warp) {
+    const t = new Float64Array(4);
+    for (let i = 0; i < n0; i++) { warp.frame(pb.x[i], pb.y[i], pb.p[i], t); pb.x[i] = t[0]; pb.y[i] = t[1]; pb.p[i] *= t[2]; pb.a[i] += t[3]; }
+  }
 
   // keep only what can be seen (a little beyond the edge so jitter and displacement never reveal an empty border)
-  const m = Math.max(sx, sy) * 1.5, n0 = pb.x.length, keep: number[] = [];
+  const m = Math.max(sx, sy) * 1.5, keep: number[] = [];
   for (let i = 0; i < n0; i++) if (pb.x[i] >= -m && pb.x[i] <= W + m && pb.y[i] >= -m && pb.y[i] <= H + m) keep.push(i);
   const n = keep.length;
-  const set: PointSet = { n, x: new Float32Array(n), y: new Float32Array(n), pitch: new Float32Array(n), ang: new Float32Array(n), u: new Float32Array(n), rank: new Float32Array(n), capped: pb.full || inflate > 1, inflate };
-  const jitterAmp = cfg.jitter, rnd = cfg.randomness;
+  const set = emptySet(n, pb.full || inflate > 1, inflate);
+  const jitterAmp = cfg.jitter, rnd = cfg.randomness, ranked = pb.rk.length === n0;
   for (let k = 0; k < n; k++) {
     const i = keep[k];
     let x = pb.x[i], y = pb.y[i];
@@ -625,24 +813,80 @@ function generateTile(cfg: PatternConfig, ctx: PatternContext): PointSet {
     if (jitterAmp > 0) { x += (hash2(qx, qy, cfg.seed + 1) - 0.5) * jitterAmp * pitch; y += (hash2(qx, qy, cfg.seed + 2) - 0.5) * jitterAmp * pitch; }
     if (rnd > 0 && hash2(qx, qy, cfg.seed + 3) < rnd) { x += (hash2(qx, qy, cfg.seed + 4) - 0.5) * pitch * 3; y += (hash2(qx, qy, cfg.seed + 5) - 0.5) * pitch * 3; }
     set.x[k] = x; set.y[k] = y; set.pitch[k] = pitch; set.ang[k] = pb.a[i]; set.u[k] = pb.u[i];
-    set.rank[k] = hash2(qx, qy, cfg.seed + 11);
+    set.rank[k] = ranked ? pb.rk[i] : hash2(qx, qy, cfg.seed + 11);
   }
-  return set;
+  return cfg.minDistance > 0 ? enforceMinDistance(set, cfg.minDistance) : set;
 }
 
-/** Generate the points of a pattern. `repeat` > 1 tiles one generated cell seamlessly across the canvas. */
+/** Is this a square / rect lattice turned by a multiple of 90°? (Those can be made to tile with no seam at all.) */
+function snapsToTile(cfg: PatternConfig): 'plain' | 'swapped' | null {
+  if ((cfg.type !== 'square' && cfg.type !== 'rect') || Math.abs(cfg.skew) > 1e-6 || cfg.subdivision !== 1) return null;
+  const q = Math.round(cfg.rotation / 90);
+  if (Math.abs(cfg.rotation - q * 90) > 1e-6) return null;
+  return q % 2 === 0 ? 'plain' : 'swapped';
+}
+
+/** Generate the points of a pattern. `repeat` > 1 tiles one generated cell across the canvas:
+ *   · the tile is generated in its own local frame (tile-local mapping) and its tone / flow callbacks average the source
+ *     over every copy, so a repeated tone-following pattern still reacts to the image;
+ *   · points are folded into the tile with wrap-around, and points that land on the same spot across the seam are merged,
+ *     so there are no duplicate dots on tile borders and a periodic pattern (e.g. a grid) joins perfectly;
+ *   · square / rect grids are snapped to a whole number of cells per tile so their seam is exact;
+ *   · the warp (if any) is applied after tiling, in canvas space. */
 export function generatePoints(cfg: PatternConfig, ctx: PatternContext): PointSet {
   const rep = Math.max(1, Math.round(cfg.repeat));
   if (rep === 1) return generateTile(cfg, ctx);
-  const tw = ctx.W / rep, th = ctx.H / rep;
-  const tile = generateTile({ ...cfg, repeat: 1 }, { W: tw, H: th, maxElements: Math.floor(ctx.maxElements / (rep * rep)), flow: ctx.flow && undefined, weight: undefined });
-  const inside: number[] = [];
-  for (let i = 0; i < tile.n; i++) if (tile.x[i] >= 0 && tile.x[i] < tw && tile.y[i] >= 0 && tile.y[i] < th) inside.push(i);
-  const n = inside.length * rep * rep;
-  const set: PointSet = { n, x: new Float32Array(n), y: new Float32Array(n), pitch: new Float32Array(n), ang: new Float32Array(n), u: new Float32Array(n), rank: new Float32Array(n), capped: tile.capped, inflate: tile.inflate };
-  let k = 0;
-  for (let j = 0; j < rep; j++) for (let i = 0; i < rep; i++) for (const t of inside) {
-    set.x[k] = tile.x[t] + i * tw; set.y[k] = tile.y[t] + j * th; set.pitch[k] = tile.pitch[t]; set.ang[k] = tile.ang[t]; set.u[k] = tile.u[t]; set.rank[k] = tile.rank[t]; k++;
+  const { W, H } = ctx, tw = W / rep, th = H / rep, warp = ctx.warp ?? null;
+  let tcfg: PatternConfig = { ...cfg, repeat: 1 };
+  const snap = snapsToTile(cfg);
+  if (snap) {
+    const scale = Math.max(0.1, cfg.scale), sx0 = Math.max(2, cfg.spacingX * scale), sy0 = Math.max(2, (cfg.uniform ? cfg.spacingX : cfg.spacingY) * scale);
+    // local x runs along the canvas x axis (plain) or its y axis (swapped)
+    const lx = snap === 'plain' ? tw : th, ly = snap === 'plain' ? th : tw;
+    tcfg = { ...tcfg, uniform: false, spacingX: lx / Math.max(1, Math.round(lx / sx0)) / scale, spacingY: ly / Math.max(1, Math.round(ly / sy0)) / scale };
   }
+  // tone / flow: average the source over (up to 4 × 4 of) the copies
+  const side = Math.min(rep, 4), offs: [number, number][] = [];
+  for (let j = 0; j < side; j++) for (let i = 0; i < side; i++) offs.push([Math.floor((i * rep) / side) * tw, Math.floor((j * rep) / side) * th]);
+  const t = new Float64Array(2);
+  const w0 = ctx.weight, f0 = ctx.flow;
+  const weight = w0 ? (x: number, y: number) => { let s = 0; for (const [ox, oy] of offs) { if (warp) { warp.point(x + ox, y + oy, t); s += w0(t[0], t[1]); } else s += w0(x + ox, y + oy); } return s / offs.length; } : undefined;
+  const flow = f0 ? (x: number, y: number): [number, number] => { let vx = 0, vy = 0; for (const [ox, oy] of offs) { const px = warp ? (warp.point(x + ox, y + oy, t), t[0]) : x + ox, py = warp ? t[1] : y + oy, v = f0(px, py); vx += v[0]; vy += v[1]; } return [vx / offs.length, vy / offs.length]; } : undefined;
+
+  const tile = generateTile(tcfg, { W: tw, H: th, maxElements: Math.max(50, Math.floor(ctx.maxElements / (rep * rep))), weight, flow, warp: null });
+  if (!tile.n) return emptySet(0, tile.capped, tile.inflate);
+
+  // fold into the tile and merge seam duplicates (points that started inside the tile win)
+  let sumP = 0, maxP = 0;
+  for (let i = 0; i < tile.n; i++) { sumP += tile.pitch[i]; if (tile.pitch[i] > maxP) maxP = tile.pitch[i]; }
+  const g = Math.max(2, (sumP / tile.n) * 0.5), gw = Math.max(1, Math.ceil(tw / g)), gh = Math.max(1, Math.ceil(th / g)), cells = new Map<number, number[]>();
+  const wrap = (v: number, n: number) => ((v % n) + n) % n;
+  const inside = (i: number) => tile.x[i] >= 0 && tile.x[i] < tw && tile.y[i] >= 0 && tile.y[i] < th;
+  const order: number[] = [];
+  for (let i = 0; i < tile.n; i++) if (inside(i)) order.push(i);
+  for (let i = 0; i < tile.n; i++) if (!inside(i)) order.push(i);
+  const wx = new Float32Array(tile.n), wy = new Float32Array(tile.n), kept: number[] = [], reach = Math.ceil((0.45 * maxP) / g);
+  for (const i of order) {
+    const x = wrap(tile.x[i], tw), y = wrap(tile.y[i], th), gx = Math.floor(x / g), gy = Math.floor(y / g), lim = 0.45 * tile.pitch[i];
+    let dup = false;
+    for (let j = gy - reach; j <= gy + reach && !dup; j++) for (let k = gx - reach; k <= gx + reach && !dup; k++) {
+      const list = cells.get(wrap(j, gh) * gw + wrap(k, gw));
+      if (!list) continue;
+      for (const o of list) {
+        let dx = Math.abs(wx[o] - x), dy = Math.abs(wy[o] - y);
+        dx = Math.min(dx, tw - dx); dy = Math.min(dy, th - dy);
+        if (dx * dx + dy * dy < lim * lim) { dup = true; break; }
+      }
+    }
+    if (dup) continue;
+    wx[i] = x; wy[i] = y; kept.push(i);
+    const ck = Math.min(gh - 1, gy) * gw + Math.min(gw - 1, gx), l = cells.get(ck); if (l) l.push(i); else cells.set(ck, [i]);
+  }
+  const n = kept.length * rep * rep;
+  let set = emptySet(n, tile.capped, tile.inflate), q = 0;
+  for (let j = 0; j < rep; j++) for (let i = 0; i < rep; i++) for (const o of kept) {
+    set.x[q] = wx[o] + i * tw; set.y[q] = wy[o] + j * th; set.pitch[q] = tile.pitch[o]; set.ang[q] = tile.ang[o]; set.u[q] = tile.u[o]; set.rank[q] = tile.rank[o]; q++;
+  }
+  if (warp) set = warpSet(set, warp, W, H, Math.max(2, cfg.spacingX * Math.max(0.1, cfg.scale)) * 1.5);
   return set;
 }

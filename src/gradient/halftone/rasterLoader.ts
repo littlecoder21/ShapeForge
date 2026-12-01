@@ -1,4 +1,4 @@
-import { getRaster, hasRaster, isRasterKind, rasterKey, registerRaster } from './sources';
+import { getRaster, hasRaster, isRasterKind, paperRasterKey, rasterKey, registerRaster } from './sources';
 import type { HalftoneDoc, SourceSpec } from './types';
 
 /* ═══════════ Browser-side raster sources (image / text / SVG) ═══════════
@@ -45,6 +45,17 @@ async function rasteriseFile(spec: SourceSpec) {
   return { w, h, data: ctx.getImageData(0, 0, w, h).data };
 }
 
+async function rasteriseBackground(imageData: string) {
+  const img = await loadImage(imageData);
+  const natural = { w: img.naturalWidth || MAX_EDGE, h: img.naturalHeight || MAX_EDGE };
+  const { w, h } = fitSize(natural.w, natural.h);
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(img, 0, 0, w, h);
+  return { w, h, data: ctx.getImageData(0, 0, w, h).data };
+}
+
 function rasteriseText(spec: SourceSpec, W: number, H: number) {
   const { w, h } = fitSize(W, H);
   const c = document.createElement('canvas');
@@ -80,15 +91,21 @@ export async function ensureRasters(doc: HalftoneDoc, W: number, H: number): Pro
       added = true;
     } catch { /* an undecodable file keeps the neutral placeholder; the panel shows the load error separately */ }
   }
+  const paperKey = paperRasterKey(doc.paper.imageData ?? '');
+  if (paperKey && !hasRaster(paperKey)) {
+    try { registerRaster(paperKey, await rasteriseBackground(doc.paper.imageData!)); added = true; }
+    catch { /* the image upload validates decoding before it is saved */ }
+  }
   return added;
 }
 
 /** True while some raster source is waiting to be decoded. */
-export const needsRasters = (doc: HalftoneDoc, W: number, H: number): boolean => rasterSpecs(doc).some(spec => { const k = rasterKey(spec, W, H); return !!k && !getRaster(k); });
+export const needsRasters = (doc: HalftoneDoc, W: number, H: number): boolean =>
+  rasterSpecs(doc).some(spec => { const k = rasterKey(spec, W, H); return !!k && !getRaster(k); })
+  || !!paperRasterKey(doc.paper.imageData ?? '') && !getRaster(paperRasterKey(doc.paper.imageData ?? ''));
 
-/** Read an uploaded file into the string stored in `SourceSpec.imageData`. Images are downscaled and re-encoded so a project
- *  stays small enough for localStorage; SVG stays vector text. */
-export async function readSourceFile(file: File): Promise<string> {
+/** Read an uploaded file into a compact data URL; ordinary sources are flattened, paper images retain transparency. */
+async function readFile(file: File, preserveAlpha: boolean): Promise<string> {
   if (file.type === 'image/svg+xml' || /\.svg$/i.test(file.name)) {
     const text = await file.text();
     if (!/<svg[\s>]/i.test(text)) throw new Error('That file is not a valid SVG');
@@ -102,8 +119,14 @@ export async function readSourceFile(file: File): Promise<string> {
     const c = document.createElement('canvas');
     c.width = w; c.height = h;
     const ctx = c.getContext('2d')!;
-    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h);
+    if (!preserveAlpha) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h); }
     ctx.drawImage(img, 0, 0, w, h);
-    return c.toDataURL('image/jpeg', 0.84);
+    if (!preserveAlpha) return c.toDataURL('image/jpeg', 0.84);
+    const webp = c.toDataURL('image/webp', 0.84);
+    return webp.startsWith('data:image/webp') ? webp : c.toDataURL('image/png');
   } finally { URL.revokeObjectURL(url); }
 }
+
+/** Source images are flattened to white; paper backgrounds keep transparent pixels. */
+export const readSourceFile = (file: File): Promise<string> => readFile(file, false);
+export const readBackgroundFile = (file: File): Promise<string> => readFile(file, true);
