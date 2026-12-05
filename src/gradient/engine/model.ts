@@ -5,6 +5,8 @@ import { DEFAULT_MESH_FIELD, normalizeMeshField, normalizePointField, type MeshF
 import { cloneLayerWithFreshIds, normalizeDoc } from '../halftone/defaults';
 import type { HalftoneDoc } from '../halftone/types';
 import { isEasing, isFalloff, type EasingName, type FalloffKind } from './transitions';
+import { normalizeNet } from '../net/normalize';
+import type { NetMesh } from '../net/types';
 
 /* ═══════════════════════════ Gradient Studio data model ═══════════════════════════
  * The project is the source of truth. CSS, SVG, PNG and keyframes are all *generated* from it,
@@ -196,6 +198,8 @@ export interface GradientLayer {
   text?: TextLayerData;
   /** Halftone Studio document (many halftone sub-layers). When present the layer is painted by the halftone engine; every ordinary layer feature still applies. */
   halftone?: HalftoneDoc;
+  /** Structured Net Mesh: a connected grid of nodes with curved Bézier edges. When present the layer is painted by the net engine; every ordinary layer feature still applies. */
+  net?: NetMesh;
 }
 
 /** How the generated code names and sizes things — all user-editable in the Output panel. */
@@ -412,6 +416,8 @@ export function normalizeProject(raw: unknown): GradientProject {
     };
     merged.noise = { ...DEFAULT_NOISE, ...(l.noise ?? {}) };
     if (l.halftone && typeof l.halftone === 'object') merged.halftone = normalizeDoc(l.halftone); else delete merged.halftone;
+    const net = l.net && typeof l.net === 'object' ? normalizeNet(l.net) : null;
+    if (net) merged.net = net; else delete merged.net;
     const curve = l.curve ?? DEFAULT_CURVE;
     const curveValue = (value: number | undefined, fallback: number) => {
       const number = Number(value ?? fallback);

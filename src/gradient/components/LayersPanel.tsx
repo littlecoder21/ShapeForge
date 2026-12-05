@@ -7,6 +7,10 @@ import { useStore } from '../engine/store';
 import { LAYER_TEMPLATES, typeIcon } from '../engine/templates';
 import { normalizeInteractiveSettings } from '../interactive/types';
 import { usesHalftone } from '../halftone/bridge';
+import { usesNet } from '../net/bridge';
+import { buildNetPreset, presetById } from '../net/presets';
+import { DEFAULT_PRESET, makeNetLayer } from './net/netActions';
+import { NetThumb } from './net/NetThumb';
 import { ValueControl } from '../../shared/controls';
 import LayerCssPanel from './LayerCssPanel';
 import { ColorInput, useStudio } from './ui';
@@ -14,6 +18,7 @@ import { ColorInput, useStudio } from './ui';
 const ROW = 54;
 
 function LayerThumb({ layer }: { layer: GradientLayer }) {
+  if (usesNet(layer)) return <span className="gs-lthumb ns-lthumb"><NetThumb net={layer.net!} aspect={38 / 30} w={76} delay={90} className="ns-thumb" /></span>;
   if (usesHalftone(layer)) {
     // a cheap stand-in (a dot screen in the first ink on the paper colour): rendering the real geometry for every row would slow every edit
     const doc = layer.halftone!, ink = doc.layers[0]?.color.inks[0]?.color ?? '#111111';
@@ -44,6 +49,12 @@ export default function LayersPanel({ onSelected }: { onSelected?: () => void })
     if (template.id === 'shader') store.selectStop(layer.mesh.points[0]?.id ?? null);
     announce(`Added ${layer.name}`);
   };
+  const addGrid = () => {
+    const layer = makeNetLayer(buildNetPreset(presetById(DEFAULT_PRESET), 1), 'Grid Mesh');
+    store.update(project => ({ ...project, layers: [layer, ...project.layers] }));
+    store.select(layer.id);
+    announce('Added a Grid Mesh — switch on “Grid editor” in the header to edit its nodes');
+  };
   const move = (id: string, to: number) => store.update(p => { const i = p.layers.findIndex(l => l.id === id); if (i < 0 || to < 0 || to >= p.layers.length || i === to) return p; const a = [...p.layers]; const [x] = a.splice(i, 1); a.splice(to, 0, x); return { ...p, layers: a }; });
   const dup = (l: GradientLayer) => { const c = cloneLayer(l); c.name = `${l.name} copy`; store.update(p => ({ ...p, layers: p.layers.flatMap(x => (x.id === l.id ? [c, x] : [x])) })); store.select(c.id); };
   const del = (l: GradientLayer) => {
@@ -70,6 +81,7 @@ export default function LayersPanel({ onSelected }: { onSelected?: () => void })
   return <div className="gs-layers" data-testid="layers-panel">
     <div className="gs-chips gs-addchips" role="group" aria-label="Add layer">
       {LAYER_TEMPLATES.map(t => <button key={t.id} type="button" className="chip" onClick={() => add(t)} data-testid={`add-layer-${t.id}`}>+ {t.label}</button>)}
+      <button type="button" className="chip" onClick={addGrid} data-testid="add-layer-grid">+ Grid mesh</button>
     </div>
     <ul className="gs-layerlist" style={{ height: layers.length * ROW }}>
       {layers.map((l, i) => {
@@ -83,7 +95,7 @@ export default function LayersPanel({ onSelected }: { onSelected?: () => void })
           <button type="button" className="gs-eye" onClick={() => toggle(l)} aria-label={l.visible ? `Hide ${l.name}` : `Show ${l.name}`} aria-pressed={l.visible} data-testid="layer-eye">{l.visible ? <Eye /> : <EyeOff />}</button>
           <button type="button" className="gs-layerbtn" onClick={() => select(l.id)} aria-label={`Select ${l.name}`} aria-current={l.id === layerId} data-testid="layer-select">
             <LayerThumb layer={l} />
-            <span className="gs-lname">{l.name}<small>{l.text ? 'T text layer' : usesHalftone(l) ? `halftone · ${l.halftone!.layers.length} layer${l.halftone!.layers.length === 1 ? '' : 's'}` : l.solidColor !== undefined ? 'solid color' : `${l.repeating ? 'repeating ' : ''}${l.type}`}{l.blend !== 'normal' ? ` · ${l.blend}` : ''}{l.opacity < 1 ? ` · ${Math.round(l.opacity * 100)}%` : ''}</small></span>
+            <span className="gs-lname">{l.name}<small>{l.text ? 'T text layer' : usesHalftone(l) ? `halftone · ${l.halftone!.layers.length} layer${l.halftone!.layers.length === 1 ? '' : 's'}` : usesNet(l) ? `grid mesh · ${l.net!.rows.length}×${l.net!.cols.length}` : l.solidColor !== undefined ? 'solid color' : `${l.repeating ? 'repeating ' : ''}${l.type}`}{l.blend !== 'normal' ? ` · ${l.blend}` : ''}{l.opacity < 1 ? ` · ${Math.round(l.opacity * 100)}%` : ''}</small></span>
           </button>
           <span className="gs-lact">
             {l.id === layerId && <>

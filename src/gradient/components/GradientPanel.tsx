@@ -7,6 +7,8 @@ import { useStore } from '../engine/store';
 import MeshPanel from './MeshPanel';
 import HalftonePanel from './halftone/HalftonePanel';
 import { usesHalftone } from '../halftone/bridge';
+import { usesNet } from '../net/bridge';
+import NetLayerPanel from './net/NetLayerPanel';
 import NoisePanel from './NoisePanel';
 import StopEditor from './StopEditor';
 import { uid, type AnimTrack } from '../engine/model';
@@ -55,6 +57,7 @@ export default function GradientPanel({ layerId }: { layerId: string }) {
     </Section>
   </div>;
   if (usesHalftone(layer)) return <HalftonePanel layerId={layerId} />;
+  if (usesNet(layer)) return <NetLayerPanel layerId={layerId} />;
   if (layer.type === 'mesh') return <MeshPanel layerId={layerId} />;
   if (layer.type === 'noise') return <NoisePanel layerId={layerId} />;
 

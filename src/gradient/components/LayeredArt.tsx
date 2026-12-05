@@ -7,8 +7,10 @@ import InteractiveCanvas from './InteractiveCanvas';
 import TrailFxOverlay from './TrailFxOverlay';
 import MeshFieldCanvas from './MeshFieldCanvas';
 import HalftoneCanvas from './HalftoneCanvas';
+import NetLiveCanvas from './net/NetLiveCanvas';
 import { bleedOf } from '../engine/geom';
 import { usesHalftone } from '../halftone/bridge';
+import { usesNet } from '../net/bridge';
 import { rasterizeMeshLayer } from '../engine/meshField';
 import type { TrailFxRuntime } from '../interactive/trailfx/runtime';
 
@@ -55,16 +57,18 @@ function LayeredArt({ project: source, rootClass, playing = false, interactiveSh
     {[...visible].reverse().map(l => {
       const meshFieldEnabled = l.type === 'mesh' && l.mesh.field.enabled && !l.text;
       const halftone = usesHalftone(l);
+      const net = usesNet(l);
       return <i
         key={l.id}
         className={`g-layer g-${l.id}${project.shader?.enabled && l.shader?.enabled ? ' gs-layer-shader' : ''}`}
-        style={meshFieldEnabled || halftone ? { backgroundImage: 'none', backgroundColor: 'transparent' } : undefined}
+        style={meshFieldEnabled || halftone || net ? { backgroundImage: 'none', backgroundColor: 'transparent' } : undefined}
       >
       {project.shader?.enabled && l.shader?.enabled && (project.shader.renderBackend !== 'css'
         || (l.shader.procedural?.enabled && l.shader.procedural.mode === 'full' && l.shader.procedural.mesh.render === 'unified-field'))
         && (!singleLayer.active || l.id === singleLayer.hostId)
         && <InteractiveCanvas project={project} layer={l} interactive={interactiveShaders} />}
       {meshFieldEnabled && <MeshFieldCanvas layer={l} canvas={project.canvas} />}
+      {net && <NetLiveCanvas net={l.net!} canvas={project.canvas} bleed={bleedOf(l, project.canvas)} playing={playing} testId={`gs-net-${l.id}`} />}
       {halftone && <HalftoneCanvas doc={l.halftone!} canvas={project.canvas} bleed={bleedOf(l, project.canvas)} playing={playing} testId={`gs-halftone-${l.id}`} sourceRaster={halftoneSources.get(l.id)} sourceKey={halftoneSources.get(l.id)?.key} trailFxRuntimeRef={trailFxRuntimeRef} />}
       {l.text
         ? <span className="g-text">{l.text.content}</span>

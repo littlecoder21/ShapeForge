@@ -4,6 +4,7 @@ import { curvePoint } from './curve';
 import { layerMaskPath } from './layerMask';
 import { IDENTITY, type GradientLayer } from './model';
 import { usesHalftone } from '../halftone/bridge';
+import { usesNet } from '../net/bridge';
 import { dragHalftone, halftoneHandles } from '../halftone/handles';
 
 /* ═══════════ Direct manipulation: handles + drag maths ═══════════
@@ -61,6 +62,8 @@ export function layerOverlay(layer: GradientLayer, canvas: Canvas, mode: 'gradie
     return { matrix: M, local, handles };
   }
 
+  // a grid mesh is edited in its own full-stage editor (the Switch button); the main-preview overlay offers only the transform box
+  if (usesNet(layer)) return { matrix: M, local, handles };
   if (usesHalftone(layer)) {
     const ht = halftoneHandles(layer, canvas, map);
     return { matrix: M, local: [...local, ...ht.local], handles: [...handles, ...ht.handles] };

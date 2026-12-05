@@ -11,6 +11,8 @@ import { textureOverlay as textureLayout } from './textures';
 import { IDENTITY, type GradientLayer, type GradientProject } from './model';
 import { textSvgMarkup } from './text';
 import { halftoneSvgParts, usesHalftone } from '../halftone/bridge';
+import { usesNet } from '../net/bridge';
+import { netBakeUri } from '../net/canvas';
 import { rasterizeMeshLayer } from './meshField';
 
 /* ═══════════ SVG generation ═══════════
@@ -78,6 +80,10 @@ export function layerSvg(layer: GradientLayer, project: GradientProject, id: str
     const ht = halftoneSvgParts(layer.halftone!, project.canvas, id, raster, raster?.key);
     if (ht.defs) defs.push(ht.defs);
     inner = ht.body;
+  } else if (usesNet(layer)) {
+    // the grid mesh as its baked image: the same surface the studio and PNG show
+    const netUri = netBakeUri(layer.net!, project.canvas);
+    inner = `<image x="${r2(-bx)}" y="${r2(-by)}" width="${r2(w + 2 * bx)}" height="${r2(h + 2 * by)}" preserveAspectRatio="none" href="${netUri}" xlink:href="${netUri}"/>`;
   } else if (usesMeshField(layer)) {
     // the smooth mesh field as its baked image: the same picture the studio and PNG show, instead of the stacked radial points
     const fieldUri = meshFieldBakeUri(layer, project.canvas);
@@ -209,7 +215,7 @@ export function isNativePaint(project: GradientProject) {
   const vis = project.layers.filter(l => l.visible);
   if (vis.length !== 1 || project.background) return false;
   const l = vis[0];
-  return !usesHalftone(l) && (l.type === 'linear' || l.type === 'radial') && l.blend === 'normal' && l.opacity === 1 && !l.texture.enabled && isIdentityTransform(l) && !activeEffects(l.effects).length && blurOf(l.effects) === 0;
+  return !usesHalftone(l) && !usesNet(l) && (l.type === 'linear' || l.type === 'radial') && l.blend === 'normal' && l.opacity === 1 && !l.texture.enabled && isIdentityTransform(l) && !activeEffects(l.effects).length && blurOf(l.effects) === 0;
 }
 
 export const angleNorm = normDeg;

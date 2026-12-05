@@ -12,6 +12,8 @@ import { curveProgress, isShapedTransition, smoothedRamp, stopRgba } from './ram
 import { textureDataUri, textureOverlay } from './textures';
 import { textMaskDataUri } from './text';
 import { halftoneBake, usesHalftone } from '../halftone/bridge';
+import { usesNet } from '../net/bridge';
+import { netBakeUri } from '../net/canvas';
 import { rasterizeMeshLayer } from './meshField';
 
 /* ═══════════════════════════ CSS generation ═══════════════════════════
@@ -142,6 +144,11 @@ export function layerImages(layer: GradientLayer, project: GradientProject, o: {
     const source = layer.halftone!.sourceLayerId && project.layers.find(candidate => candidate.id === layer.halftone!.sourceLayerId && candidate.type === 'mesh' && !candidate.text);
     const raster = source ? rasterizeMeshLayer(source, project.canvas.w, project.canvas.h) : undefined;
     return [{ text: `url("${halftoneBake(layer.halftone!, project.canvas, raster, raster?.key).uri}")`, size: '100% 100%', label: 'Halftone (baked SVG)' }];
+  }
+  // grid mesh (structured net): the live preview paints it on a canvas; every other output carries the same surface as a baked image
+  if (usesNet(layer)) {
+    if (o.live) return [{ text: 'none', label: 'Grid mesh (live canvas)' }];
+    return [{ text: `url("${netBakeUri(layer.net!, project.canvas)}")`, size: '100% 100%', label: 'Grid mesh (baked image)' }];
   }
   if (o.flat && usesMeshField(layer)) return [{ text: `url("${meshFieldBakeUri(layer, project.canvas)}")`, size: '100% 100%', label: 'Smooth mesh field (baked image)' }];
   const line = (g: GradientParts) => `${g.fn}(${[g.head, ...g.stops].join(', ')})`;
@@ -303,8 +310,8 @@ export function layerCss(layer: GradientLayer, project: GradientProject, o: Laye
   else if (layer.text) decls.push('background-image: none');
   else if (layer.type !== 'mesh' && o.pretty) decls.push(`background-image:\n${items.map((it, i) => `${o.comments && items.length > 1 ? `    /* ${i + 1} · ${it.label} */\n` : ''}    ${it.parts ? formatGradient(it.parts, '    ') : it.text}`).join(',\n')}`);
   else if (layer.type !== 'mesh') decls.push(`background-image: ${items.map(i => i.text).join(', ')}`);
-  if (usesHalftone(layer)) {
-    // the baked SVG is canvas-sized: when a blur makes the layer box larger than the canvas, keep it centred at canvas size
+  if (usesHalftone(layer) || usesNet(layer)) {
+    // the baked SVG / grid mesh image is canvas-sized: when a blur makes the layer box larger than the canvas, keep it centred at canvas size
     const share = r2(100 / s, 3);
     decls.push(`background-size: ${bleed > 0 ? `${share}% ${share}%` : '100% 100%'}`, 'background-repeat: no-repeat', 'background-position: center');
   } else if (items[0]?.size) decls.push(`background-size: ${items[0].size}`);
@@ -476,6 +483,12 @@ function flatten(layer: GradientLayer, warnings: string[], flatTexture: boolean)
   if (usesHalftone(l)) {
     warnings.push(`${name}: the halftone is exported as a still-frame SVG image (live animation and pointer routes are not part of CSS output)`);
     if (t.rotate || t.x || t.y || t.scale !== 1 || t.skewX || t.skewY) warnings.push(`${name}: transforming a halftone needs layered output`);
+    l.transform = { x: 0, y: 0, scale: 1, rotate: 0, skewX: 0, skewY: 0 };
+    return l;
+  }
+  if (usesNet(l)) {
+    warnings.push(`${name}: the grid mesh is exported as a baked image (the live editable surface and its animated deformations are part of the studio, not of CSS output)`);
+    if (t.rotate || t.x || t.y || t.scale !== 1 || t.skewX || t.skewY) warnings.push(`${name}: transforming a grid mesh needs layered output`);
     l.transform = { x: 0, y: 0, scale: 1, rotate: 0, skewX: 0, skewY: 0 };
     return l;
   }

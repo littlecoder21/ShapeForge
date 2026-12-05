@@ -18,12 +18,16 @@ import TransformPanel from './components/TransformPanel';
 import TexturePanel from './components/TexturePanel';
 import TextPanel from './components/TextPanel';
 import VideoExportPanel from './components/VideoExportPanel';
+import NetStage from './components/net/NetStage';
+import { NetBody, NetTabBar } from './components/net/NetPanels';
+import { NetUiCtx, activeNetLayer, createNetUi, useNetUiState } from './components/net/netUi';
 import { Empty } from './components/ui';
 import { StudioCtx } from './components/studioContext';
 import { normalizeProject, type GradientProject } from './engine/model';
 import { loadProject, saveProject } from './engine/persist';
 import { createStudioStore, useStore } from './engine/store';
 import './studio.css';
+import './components/net/net-editor.css';
 
 type Tab = 'layers' | 'gradient' | 'text' | 'transform' | 'fx' | 'texture' | 'animate' | 'shader' | 'scenes' | 'halftone' | 'presets';
 const TABS: { id: Tab; label: string }[] = [
@@ -54,6 +58,9 @@ export default function GradientStudio({ onClose, initial, shapeName, hasPaint =
   const [sheet, setSheet] = useState<Sheet | null>(null), [fmt, setFmt] = useState<Fmt>('css');
   const [playing, setPlaying] = useState(false);
   const [menu, setMenu] = useState<'project' | 'apply' | null>(null);
+  const [netUi] = useState(createNetUi);
+  const grid = useNetUiState(netUi, s => s.grid);
+  const [netLayers, setNetLayers] = useState(false);
   const [toast, setToast] = useState('');
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -61,6 +68,14 @@ export default function GradientStudio({ onClose, initial, shapeName, hasPaint =
   const stopPlayback = useCallback(() => setPlaying(false), []);
   const ctx = useMemo(() => ({ store, announce }), [store, announce]);
   const toggleSheet = (next: Sheet) => setSheet(current => current === next ? null : next);
+  /** Header switch: swap the main preview (and the right-hand tools) between the studio and the grid mesh editor. Nothing is converted or moved. */
+  const toggleGrid = () => {
+    const on = !netUi.get().grid;
+    if (on) { const l = activeNetLayer(store.getState().project, store.getState().layerId); if (l && l.id !== store.getState().layerId) store.select(l.id); }
+    netUi.set({ grid: on });
+    setNetLayers(false);
+    announce(on ? 'Grid mesh editor' : 'Studio preview');
+  };
 
   useEffect(() => store.subscribe(() => saveProject(store.getState().project)), [store]);
   const layerId = useStore(store, s => s.layerId);
@@ -100,12 +115,23 @@ export default function GradientStudio({ onClose, initial, shapeName, hasPaint =
     {tabs.map(t => <button key={t.id} type="button" role="tab" aria-selected={activeTab === t.id} className={`ptab ${activeTab === t.id ? 'active' : ''}`} onClick={() => { setTab(t.id); setDockOpen(true); }} data-testid={`gs-tab-${t.id}`}>{t.label}</button>)}
   </div>;
 
+  const stage = grid
+    ? <NetStage store={store} ui={netUi} playing={playing} onTogglePlay={() => setPlaying(p => !p)} onPlaybackComplete={stopPlayback} />
+    : <PreviewStage store={store} mode={activeTab === 'transform' ? 'transform' : 'gradient'} playing={playing} onTogglePlay={() => setPlaying(p => !p)} onPlaybackComplete={stopPlayback} />;
+
   const apply = (o: ApplyOptions) => { onApply?.(store.snapshot(), o); setMenu(null); };
   const showApply = !!onApply && !!shapeName;
 
   const header = <header className="gs-top">
     <button type="button" className="icon-btn" onClick={onClose} aria-label="Back to ShapeForge" data-testid="gs-back"><ArrowLeft /></button>
     <div className="gs-title"><b>Gradient Studio</b><small>{project.name} · {project.canvas.w}×{project.canvas.h}</small></div>
+    <button type="button" className={`gs-gridsw ${grid ? 'on' : ''}`} role="switch" aria-checked={grid} onClick={toggleGrid} title={grid ? 'Back to the studio preview' : 'Switch to the grid mesh editor'} data-testid="gs-grid-switch">
+      <svg viewBox="0 0 20 20" aria-hidden="true">
+        <path className="gsw-line" d="M4 4h12M4 10h12M4 16h12M4 4v12M10 4v12M16 4v12" />
+        {[4, 10, 16].flatMap(y => [4, 10, 16].map(x => <circle key={`${x}-${y}`} className="gsw-dot" cx={x} cy={y} r={1.9} />))}
+      </svg>
+      <span className="gsw-label">Grid editor</span><span className="gsw-track" aria-hidden="true" />
+    </button>
     <button type="button" className="icon-btn" onClick={() => store.undo()} disabled={!canUndo} aria-label="Undo" data-testid="gs-undo"><Undo2 /></button>
     <button type="button" className="icon-btn" onClick={() => store.redo()} disabled={!canRedo} aria-label="Redo" data-testid="gs-redo"><Redo2 /></button>
     <button type="button" className="icon-btn" onClick={() => setMenu(menu === 'project' ? null : 'project')} aria-label="Project settings" aria-expanded={menu === 'project'} data-testid="gs-menu"><Settings2 /></button>
@@ -127,29 +153,34 @@ export default function GradientStudio({ onClose, initial, shapeName, hasPaint =
   </>;
 
   return <StudioCtx.Provider value={ctx}>
-    <div className={`gs ${wide ? 'gs-wide' : ''}`} data-testid="gradient-studio" role="application" aria-label="Gradient Studio">
+    <NetUiCtx.Provider value={netUi}>
+    <div className={`gs ${wide ? 'gs-wide' : ''}${grid ? ' gs-grid' : ''}`} data-testid="gradient-studio" role="application" aria-label="Gradient Studio">
       {header}
       {wide ? <>
         <aside className="gs-left" aria-label="Layers"><div className="gs-panelhead">Layers</div><div className="gs-panelbody"><LayersPanel /></div></aside>
-        <section className="gs-center"><PreviewStage store={store} mode={activeTab === 'transform' ? 'transform' : 'gradient'} playing={playing} onTogglePlay={() => setPlaying(p => !p)} onPlaybackComplete={stopPlayback} /></section>
-        <aside className="gs-right" aria-label="Tools">{tabBar('panel-tabs')}<div className="gs-panelbody">{body(activeTab)}</div></aside>
+        <section className="gs-center">{stage}</section>
+        <aside className="gs-right" aria-label={grid ? 'Grid mesh tools' : 'Tools'}>{grid ? <NetTabBar cls="panel-tabs" /> : tabBar('panel-tabs')}<div className="gs-panelbody">{grid ? <NetBody /> : body(activeTab)}</div></aside>
         <section className={`gs-bottom ${sheet ? 'open' : ''} ${sheet === 'image' || sheet === 'video' ? 'xp-tall' : ''}`} aria-label={sheet ? SHEET_TITLE[sheet] : 'Output'}>
           <div className="gs-bottom-bar"><b>{sheet ? SHEET_TITLE[sheet] : 'Output'}</b>{outbar}</div>
           {sheet && <div className="gs-bottom-body">{sheetBody}</div>}
         </section>
       </> : <>
         <div className="gs-main">
-          <PreviewStage store={store} mode={activeTab === 'transform' ? 'transform' : 'gradient'} playing={playing} onTogglePlay={() => setPlaying(p => !p)} onPlaybackComplete={stopPlayback} />
-          <div className="gs-tabrow">{tabBar('gs-tabs')}
+          {stage}
+          <div className="gs-tabrow">{grid
+            ? <NetTabBar cls="gs-tabs" dim={netLayers} onPick={() => { setNetLayers(false); setDockOpen(true); }}
+              extra={<button type="button" role="tab" aria-selected={netLayers} className={`ptab ${netLayers ? 'active' : ''}`} onClick={() => { setNetLayers(true); setDockOpen(true); }} data-testid="ns-tab-layers">Layers</button>} />
+            : tabBar('gs-tabs')}
             <button type="button" className="icon-btn" onClick={() => setDockOpen(!dockOpen)} aria-label={dockOpen ? 'Collapse panel' : 'Expand panel'} data-testid="gs-dock-toggle">{dockOpen ? <ChevronDown /> : <ChevronUp />}</button>
             {dockOpen && <button type="button" className="icon-btn" onClick={() => setDockTall(!dockTall)} aria-label="Resize panel" data-testid="gs-dock-size"><Frame /></button>}
           </div>
-          {dockOpen && <div className={`gs-dock ${dockTall ? 'tall' : ''}`} data-testid="gs-dock">{body(activeTab)}</div>}
+          {dockOpen && <div className={`gs-dock ${dockTall ? 'tall' : ''}`} data-testid="gs-dock">{grid ? (netLayers ? <LayersPanel /> : <NetBody />) : body(activeTab)}</div>}
         </div>
         {outbar}
         {sheet && <section className="gs-outsheet" aria-label={SHEET_TITLE[sheet]}><div className="gs-sheet-grab" onClick={() => setSheet(null)} />{sheetBody}</section>}
       </>}
       {overlays}
     </div>
+    </NetUiCtx.Provider>
   </StudioCtx.Provider>;
 }

@@ -1,0 +1,156 @@
+import type { FieldSpace } from '../engine/colorScience';
+
+/* ═══════════ Structured Net Mesh — data model ═══════════
+ * A net mesh is a connected grid of nodes (rows × columns of control points). Every node owns four directional Bézier handles
+ * (top / right / bottom / left). Each handle is the control point of the edge that leaves the node in that direction, so every edge
+ * is one cubic Bézier shared by the two cells that touch it: boundaries can never open a gap between neighbouring cells.
+ *
+ * Everything is stored in the same units as the existing Freeform Mesh: x / y are percentages of the canvas width / height, and a
+ * handle is a vector *relative to its node* in the same percentage units, so moving a node never detaches its handles.
+ * Rows, columns, nodes, regions and deformations have stable ids; nodes are stored in a record keyed by "<rowId>:<colId>" and cells
+ * are addressed as "<rowId>|<colId>" (the cell below-right of that node), so regions and per-cell data survive any topology edit.
+ */
+
+export type Vec2 = { x: number; y: number };
+export type HandleDir = 't' | 'r' | 'b' | 'l';
+export const HANDLE_DIRS: readonly HandleDir[] = ['t', 'r', 'b', 'l'];
+export const OPPOSITE: Readonly<Record<HandleDir, HandleDir>> = { t: 'b', b: 't', l: 'r', r: 'l' };
+export const HANDLE_LABEL: Readonly<Record<HandleDir, string>> = { t: 'Top', r: 'Right', b: 'Bottom', l: 'Left' };
+
+export const HANDLE_MODES = ['independent', 'aligned', 'symmetric', 'auto'] as const;
+export type HandleMode = (typeof HANDLE_MODES)[number];
+export const HANDLE_MODE_INFO: Readonly<Record<HandleMode, { label: string; hint: string }>> = {
+  independent: { label: 'Independent', hint: 'Every handle moves on its own; the curve may have a corner at the node.' },
+  aligned: { label: 'Aligned', hint: 'Opposite handles share a direction but keep their own length.' },
+  symmetric: { label: 'Symmetric', hint: 'Opposite handles share direction and length.' },
+  auto: { label: 'Auto', hint: 'Smooth handles are calculated from the neighbouring nodes.' },
+};
+
+export const HUE_PATHS = ['shortest', 'longest', 'cw', 'ccw'] as const;
+export type HuePath = (typeof HUE_PATHS)[number];
+export const HUE_PATH_LABEL: Readonly<Record<HuePath, string>> = { shortest: 'Shortest', longest: 'Longest', cw: 'Clockwise', ccw: 'Counter-clockwise' };
+
+export type EdgeMode = 'curve' | 'linear';
+
+export interface NetNode {
+  x: number; y: number;
+  color: string; alpha: number;
+  /** handle vectors relative to the node (canvas %); ignored while `mode` is 'auto' */
+  h: Record<HandleDir, Vec2>;
+  mode: HandleMode;
+  /** handles switched off: they behave as zero-length (that edge leaves the node straight) */
+  off?: HandleDir[];
+  /** colour tangent multiplier 0…2 (1): how far the node's colour flows into its neighbours */
+  influence?: number;
+  /** colour weight 0.25…4 (1): how much of each neighbouring cell the node's colour dominates */
+  dominance?: number;
+  /** handle length multiplier 0…2 (1) */
+  tension?: number;
+  locked?: boolean; hidden?: boolean; label?: string;
+}
+
+/** Per-edge override. An edge is shared by the two cells that touch it, so a change here can never open a seam. */
+export interface NetEdgeSettings { mode?: EdgeMode }
+
+/** Colour grading that can be applied locally (cell or region). Absent fields mean "unchanged". */
+export interface NetGrade { brightness?: number; contrast?: number; saturation?: number; hue?: number; gamma?: number; grain?: number }
+export interface NetEffect { id: string; type: string; enabled: boolean; params: Record<string, number>; opacity?: number }
+/** Optional per-cell overrides; a cell with no overrides has no entry at all. Everything else is inherited from the mesh.
+ *  (Surface shape and colour tangents are deliberately not per-cell: they live on nodes and edges, which neighbouring cells share,
+ *  so a cell can never open a seam against its neighbours.) */
+export interface NetCell extends NetGrade { effects?: NetEffect[] }
+
+export interface NetRegion {
+  id: string; name: string; color: string;
+  /** cell keys, "<rowId>|<colId>" */
+  cells: string[];
+  visible: boolean; opacity: number;
+  /** 0 = hard region boundary … 1 = fully feathered across one cell */
+  feather: number;
+  /** grow (+) or shrink (−) the mask in canvas px for effects */
+  expand: number;
+  adjust: NetGrade;
+  effects: NetEffect[];
+  locked?: boolean;
+}
+
+export const DEFORM_KINDS = ['wave', 'ripple', 'twist', 'swirl', 'bulge', 'pinch', 'spherize', 'displace', 'turbulence', 'flow', 'radial', 'directional'] as const;
+export type DeformKind = (typeof DEFORM_KINDS)[number];
+export interface NetDeform {
+  id: string; kind: DeformKind; enabled: boolean;
+  /** amount, 0…1 (relative to the canvas width) */
+  strength: number;
+  /** size of the pattern (noise / wave length), 0.1…8 */
+  scale: number;
+  frequency: number;
+  /** degrees */
+  direction: number;
+  /** centre, canvas % */
+  cx: number; cy: number;
+  /** reach, canvas % of the width; 0 = unlimited */
+  radius: number;
+  /** 0 = hard edge … 1 = smooth fall-off to the radius */
+  falloff: number;
+  /** animation speed (cycles per second); 0 = static */
+  speed: number;
+  phase: number; seed: number;
+  /** region id: only deform that region (feathered by the region's feather). null = whole mesh */
+  mask: string | null;
+  /** global influence 0…1 */
+  influence: number;
+}
+
+export interface NetSurface {
+  /** 'curved' uses the handles; 'straight' ignores them (every edge is a straight line) */
+  mode: 'curved' | 'straight';
+  /** global handle length multiplier 0…2 */
+  tension: number;
+  /** tessellation density multiplier 0.5…3 */
+  detail: number;
+}
+
+export interface NetColor {
+  space: FieldSpace;
+  huePath: HuePath;
+  /** 0 = bilinear … 1 = bicubic (C1-continuous across cells) */
+  smooth: number;
+  /** cardinal tension of the colour transition: 0 = flowing (Catmull-Rom) … 1 = flat plateaus at the nodes */
+  tension: number;
+  /** colour tangent multiplier 0.25…2 */
+  spread: number;
+  /** 0 = monotone (never leaves the range of the node colours) … 1 = raw Catmull-Rom (may overshoot) */
+  overshoot: number;
+  brightness: number; contrast: number; saturation: number; gamma: number; hue: number;
+  grain: number; dither: boolean;
+}
+
+export interface NetMesh {
+  v: 1;
+  /** id counter (stable, deterministic ids) */
+  seq: number;
+  name?: string;
+  rows: string[]; cols: string[];
+  nodes: Record<string, NetNode>;
+  edges?: Record<string, NetEdgeSettings>;
+  cells?: Record<string, NetCell>;
+  regions: NetRegion[];
+  deform: NetDeform[];
+  surface: NetSurface;
+  color: NetColor;
+  /** solid colour under the mesh; '' = transparent */
+  base: string;
+  seed: number;
+}
+
+export const DEFAULT_SURFACE: Readonly<NetSurface> = Object.freeze({ mode: 'curved', tension: 1, detail: 1 });
+export const DEFAULT_NET_COLOR: Readonly<NetColor> = Object.freeze({
+  space: 'oklab', huePath: 'shortest', smooth: 1, tension: 0, spread: 1, overshoot: 0,
+  brightness: 0, contrast: 1, saturation: 1, gamma: 1, hue: 0, grain: 0, dither: true,
+});
+
+export const nodeKey = (rowId: string, colId: string) => `${rowId}:${colId}`;
+export const cellKey = (rowId: string, colId: string) => `${rowId}|${colId}`;
+export const hEdgeKey = (rowId: string, colId: string) => `h:${rowId}:${colId}`;
+export const vEdgeKey = (rowId: string, colId: string) => `v:${rowId}:${colId}`;
+
+export type Frame = { w: number; h: number };

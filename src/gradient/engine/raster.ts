@@ -10,6 +10,8 @@ import { IDENTITY, type BlendMode, type GradientLayer, type GradientProject } fr
 import { projectSvg } from './svg';
 import { rasterizeMeshLayer, renderMeshField } from './meshField';
 import { drawHalftoneIntoContext, usesHalftone } from '../halftone/bridge';
+import { usesNet } from '../net/bridge';
+import { drawNetIntoContext } from '../net/canvas';
 
 /* ═══════════ PNG / canvas renderer ═══════════
  * Draws the same geometry as the CSS output with the 2D canvas API. Each layer is rendered to its own
@@ -37,6 +39,11 @@ function fillLayer(ctx: CanvasRenderingContext2D, layer: GradientLayer, project:
     const source = layer.halftone!.sourceLayerId && project.layers.find(candidate => candidate.id === layer.halftone!.sourceLayerId && candidate.type === 'mesh' && !candidate.text);
     const raster = source ? rasterizeMeshLayer(source, w, h) : undefined;
     drawHalftoneIntoContext(ctx, layer.halftone!, project.canvas, scale, raster, raster?.key);
+    ctx.restore();
+    return true;
+  }
+  if (usesNet(layer)) {
+    drawNetIntoContext(ctx, layer.net!, project.canvas, scale);
     ctx.restore();
     return true;
   }
