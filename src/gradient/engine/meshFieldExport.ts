@@ -25,8 +25,10 @@ export function meshFieldInput(layer: GradientLayer): MeshFieldInput {
     base: layer.mesh.base || undefined,
     core: layer.mesh.core,
     points: layer.mesh.points.map(point => ({
-      x: point.x, y: point.y, color: point.color, alpha: point.alpha, size: point.size, core: point.core,
-      strength: point.strength, aspect: point.aspect, angle: point.angle, transform: point.transform,
+      id: point.id, x: point.x, y: point.y, color: point.color, alpha: point.alpha, size: point.size, core: point.core,
+      strength: point.strength, aspect: point.aspect, angle: point.angle, falloff: point.falloff,
+      localSharpness: point.localSharpness, localSoftness: point.localSoftness, innerRetention: point.innerRetention,
+      falloffPower: point.falloffPower, transform: point.transform,
     })),
   };
 }
@@ -36,17 +38,28 @@ const fit = (canvas: { w: number; h: number }, edge: number) => {
   return { width: Math.max(1, Math.round(canvas.w * scale)), height: Math.max(1, Math.round(canvas.h * scale)) };
 };
 
+export interface MeshFieldAnimationVars { x?: string; y?: string }
+export interface MeshFieldAnimationOptions { key: string; scale: number }
+
 /** What the page script needs to paint one field canvas, as a JSON string. */
-export function meshFieldConfigJson(layer: GradientLayer, canvas: { w: number; h: number }): string {
+export function meshFieldConfigJson(layer: GradientLayer, canvas: { w: number; h: number }, animation?: MeshFieldAnimationOptions): string {
   const { width, height } = fit(canvas, PREVIEW_EDGE);
-  return JSON.stringify({ input: meshFieldInput(layer), settings: layer.mesh.field, aspect: canvas.w / Math.max(1, canvas.h), width, height });
+  const points: Record<string, MeshFieldAnimationVars> = {};
+  if (animation && layer.anim.enabled) for (const track of layer.anim.tracks) {
+    if (!track.stopId || (track.prop !== 'meshX' && track.prop !== 'meshY')) continue;
+    const vars = points[track.stopId] ?? {};
+    vars[track.prop === 'meshX' ? 'x' : 'y'] = `--${animation.key}-m${track.prop === 'meshX' ? 'x' : 'y'}-${track.stopId}`;
+    points[track.stopId] = vars;
+  }
+  const animationConfig = animation && Object.keys(points).length ? { scale: animation.scale, points } : undefined;
+  return JSON.stringify({ input: meshFieldInput(layer), settings: layer.mesh.field, animation: animationConfig, aspect: canvas.w / Math.max(1, canvas.h), width, height });
 }
 
 export const attributeEscape = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /** The canvas element a field layer carries in exported markup. Inert without the runtime script. */
-export const meshFieldCanvasHtml = (layer: GradientLayer, canvas: { w: number; h: number }) =>
-  `<canvas class="mesh-field" data-sf-mesh-field="${attributeEscape(meshFieldConfigJson(layer, canvas))}" aria-hidden="true"></canvas>`;
+export const meshFieldCanvasHtml = (layer: GradientLayer, canvas: { w: number; h: number }, animation?: MeshFieldAnimationOptions) =>
+  `<canvas class="mesh-field" data-sf-mesh-field="${attributeEscape(meshFieldConfigJson(layer, canvas, animation))}" aria-hidden="true"></canvas>`;
 
 /** CSS that places that canvas over the layer. */
 export const meshFieldCanvasCss = (selector: string) => `${selector} > canvas.mesh-field {\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  display: block;\n  pointer-events: none;\n}`;

@@ -1,602 +1,400 @@
-# ShapeForge — Advanced Procedural Mesh Gradient Engine 2.0
+# Upgrade ShapeForge Normal Mesh Builder — Advanced Fluid Mesh & Local Blend Engine
 
-## Project objective
+## Project context
 
-Upgrade the existing Procedural Mesh Gradient engine into a professional, highly customizable GPU-powered mesh-gradient system.
+Work inside the existing ShapeForge gradient system.
 
-The current implementation already supports:
+The target is the **normal/freeform Mesh Builder**, specifically its existing Smooth Mesh Field engine.
 
-- Existing mesh editor and MeshPoint data.
-- CSS-compatible mesh rendering.
-- Unified procedural field rendering.
-- Multiple field algorithms.
-- WebGL shader integration.
-- Mesh point capacity tiers.
-- Procedural animation and interaction.
-- Shared WebGL rendering infrastructure.
+Relevant existing files:
 
-Do not rebuild these systems.
+- `src/gradient/engine/mesh.ts`
+- `src/gradient/engine/meshField.ts`
+- `src/gradient/engine/meshFieldSettings.ts`
+- `src/gradient/engine/meshFieldExport.ts`
+- `src/gradient/engine/meshFieldRuntime.js`
+- `src/gradient/components/MeshBuilder.tsx`
+- `src/gradient/components/MeshPanel.tsx`
+- `src/gradient/components/MeshFieldCanvas.tsx`
 
-The objective is to make the procedural mesh engine significantly more powerful in terms of color interpolation, field composition, spatial control, organic transitions, animation, and interactive behavior.
+Understand the existing architecture before changing anything.
 
-I want something approaching the creative flexibility of a professional procedural graphics tool while retaining an intuitive visual editor.
+### Critical restrictions
 
-IMPORTANT: Inspect the current implementation before modifying anything. Reuse the existing procedural engine, mesh adapter, shader generator, shared renderer, and interaction system.
+1. Do NOT build or use the Grid/Net Mesh system.
+2. Do NOT replace the existing normal Mesh Builder.
+3. Do NOT remove the existing CSS radial-gradient renderer.
+4. Do NOT remove the current Smooth Mesh Field interpolation methods.
+5. Do NOT remove the Procedural WebGL renderer.
+6. Preserve existing project compatibility, point editing, color sampling, effects, animations, undo/redo, and export functionality.
+7. Extend the current architecture rather than creating an unrelated gradient editor.
 
----
-
-# 1. Advanced Mesh Interpolation Engine
-
-Improve the existing unified-field algorithms.
-
-Currently available or previously introduced methods include:
-
-- Gaussian
-- IDW
-- Smooth
-- Radial
-- Soft
-
-Expand the interpolation engine with additional methods where technically appropriate:
-
-### Interpolation methods
-
-- Gaussian RBF
-- Inverse Distance Weighting
-- Multiquadric RBF
-- Thin Plate Spline
-- Compact Support RBF
-- Natural Neighbor approximation
-- Smooth Voronoi
-- Power Diagram influence
-- Harmonic interpolation
-- Custom weighted field
-
-Do not implement these as superficial labels that all use the same formula.
-
-Each algorithm must have a meaningful implementation and documented behavior.
-
-For algorithms that require global solving or preprocessing, determine whether a CPU-side preparation step is more appropriate than performing everything per fragment.
-
-Avoid expensive per-pixel matrix solving.
-
-### Interpolation controls
-
-Provide:
-
-- Smoothness
-- Influence strength
-- Falloff
-- Radius
-- Weight
-- Sharpness
-- Local influence
-- Global influence
-- Transition softness
-- Distance exponent
-
-All controls should produce predictable visual changes.
+The objective is to transform the existing Smooth Mesh Field into a professional fluid color-field engine capable of producing sophisticated liquid mesh gradients with locally variable soft and sharp color transitions.
 
 ---
 
-# 2. Advanced Point Influence System
+# 1. Build a Local Blend and Boundary Engine
 
-The existing MeshPoint data should remain the source of truth.
+This is the most important requirement.
 
-Extend its influence model without breaking existing project files.
+Currently, the Smooth Mesh Field renderer calculates normalized weighted color contributions from all mesh points. Its `sharpness` setting is global.
 
-Introduce optional influence settings:
-
-- Influence radius
-- Influence strength
-- Influence falloff
-- Inner radius
-- Outer radius
-- Core intensity
-- Influence shape
-- Direction
-- Rotation
-- Anisotropy
-- Local blending mode
-
-Support different influence shapes:
-
-- Circle
-- Ellipse
-- Rounded rectangle
-- Diamond
-- Directional
-- Custom SDF-based influence
-
-Allow each point to have independent settings.
-
-A point should be able to influence a large region while another point influences only a small region.
-
-Preserve existing size and core semantics.
-
----
-
-# 3. Multi-Field Composition
-
-This is a major feature.
-
-Instead of treating the entire mesh as only one interpolation calculation, allow several procedural fields to contribute to the final mesh.
+Upgrade this system to support different transition characteristics in different areas of the same gradient.
 
 For example:
 
-- A broad blue atmospheric field.
-- A small orange localized glow.
-- A soft white highlight.
-- A dark surrounding field.
-- A secondary field that distorts the first field.
+- Red to orange: very soft, wide transition.
+- Orange to purple: narrow, defined transition.
+- Purple to blue: smooth, wide transition.
+- Blue to cyan: medium transition.
 
-Support field composition operations:
+All of these boundaries must coexist inside one composition.
 
-- Add
-- Mix
-- Multiply
-- Screen
-- Overlay
-- Soft light
-- Difference
-- Maximum influence
-- Minimum influence
-- Weighted blend
+Do not implement this using a global CSS blur or a collection of independent radial gradients.
 
-Allow independent opacity and strength for each field.
+### Required capabilities
 
-Fields should be composable without creating a separate WebGL context for each one.
+- Local transition width.
+- Local edge softness.
+- Local boundary contrast.
+- Adjustable falloff curves.
+- Smooth-to-crisp transitions.
+- Independent boundary deformation.
+- Natural blending without visible seams.
+- Continuous color interpolation without abrupt discontinuities.
 
-Use one shader pass where practical.
+### Technical direction
 
-If a multipass architecture is genuinely necessary for an effect, reuse the existing shared renderer and render targets.
+Design a boundary-aware weighting system on top of the existing normalized field weights.
 
-Do not create unnecessary render passes.
+Each pixel should identify the dominant competing color influences. Use their relative contributions to determine the transition behavior.
 
----
+Support optional pair-specific boundary settings keyed by stable mesh-point IDs.
 
-# 4. Advanced Color Interpolation
+A boundary override should be able to define:
 
-Improve how colors blend between points.
+- Transition width.
+- Softness.
+- Contrast.
+- Falloff profile.
+- Organic deformation amount.
+- Optional boundary direction or bias.
 
-Support:
+When no explicit boundary override exists, derive a natural default from the participating points' existing influence properties and global field settings.
 
-- sRGB interpolation
-- Linear RGB interpolation
-- OKLab interpolation
-- OKLCH interpolation
-- Perceptual interpolation
-- Hue-aware interpolation
+Avoid creating an unnecessarily large manually managed list of every possible point pair. Provide automatic boundary detection and optional overrides for selected neighboring influences.
 
-Add controls for:
-
-- Hue interpolation direction
-- Color intensity
-- Saturation preservation
-- Brightness preservation
-- Color contrast
-- Color temperature
-
-Avoid muddy intermediate colors.
-
-Pay particular attention to highly saturated colors and transitions between complementary colors.
-
-Allow color interpolation to be configured independently from spatial interpolation.
-
-The CSS-compatible rendering mode must retain its original behavior.
+Do not introduce hard Voronoi cuts as the default behavior.
 
 ---
 
-# 5. Organic and Procedural Distortion
+# 2. Improve Point Influence and Falloff
 
-Expand the distortion system specifically for mesh gradients.
+Extend the existing point influence system.
 
-Reuse existing distortion implementations where possible.
+Each point should support:
 
-Support:
+- Influence radius.
+- Horizontal and vertical influence.
+- Elliptical rotation.
+- Influence strength.
+- Inner color retention.
+- Outer falloff.
+- Falloff curve.
+- Local softness.
+- Optional local sharpness.
 
-- Fractal Brownian Motion
-- Domain warping
-- Multi-stage warping
-- Curl noise
-- Turbulence
-- Flow fields
-- Cellular distortion
-- Voronoi distortion
-- Polar distortion
-- Radial distortion
-- Wave distortion
-- Directional distortion
+Provide several useful falloff profiles:
 
-Add controls for:
+- Gaussian.
+- Smoothstep.
+- Smootherstep.
+- Exponential.
+- Power.
+- Custom curve.
 
-- Distortion amount
-- Frequency
-- Octaves
-- Noise scale
-- Speed
-- Direction
-- Complexity
-- Distortion falloff
-- Local/global influence
+Keep the existing point size, strength, aspect, angle, and core properties compatible.
 
-Allow distortion to affect:
+The point should continue to be movable directly on the preview.
 
-1. Point influence positions.
-2. Field sampling coordinates.
-3. Individual fields.
-4. Final color output.
-
-These must be separate options because they produce different visual results.
-
-Allow several distortion stages to be combined.
-
-Avoid generating unnecessary GLSL branches or shader recompilations when distortion is disabled.
+Make sure influence calculations remain continuous and numerically stable, including when points overlap heavily or are moved outside the canvas.
 
 ---
 
-# 6. Advanced Mesh Animation
+# 3. Advanced Organic Boundary Deformation
 
-Build on the existing procedural motion system.
+The existing FBM-based domain warp is a good foundation, but expand it.
 
-Allow each mesh point to have independent animation.
+Create a multi-scale organic deformation system.
 
-Support:
+Required deformation styles:
 
-- Orbit
-- Circular motion
-- Figure-eight
-- Sine
-- Drift
-- Noise
-- Flow
-- Wander
-- Follow
-- Spring
-- Elastic movement
-- Magnetic movement
-- Organic floating
+- Liquid flow.
+- Soft waves.
+- Organic blobs.
+- Flowing ribbons.
+- Turbulent movement.
+- Directional distortion.
+- Swirling motion.
+- Slow atmospheric movement.
+- Custom noise-based deformation.
 
-Add animation properties:
+Add independent controls for:
 
-- Speed
-- Amplitude
-- Frequency
-- Phase
-- Delay
-- Damping
-- Easing
-- Randomness
-- Loop duration
-- Direction
-- Synchronization
+- Warp strength.
+- Warp scale.
+- Noise frequency.
+- Noise octaves.
+- Distortion amplitude.
+- Direction.
+- Flow speed.
+- Flow complexity.
+- Boundary-specific deformation.
 
-Allow multiple points to share an animation group.
+Allow subtle deformation and dramatic liquid transformations.
 
-Support phase offsets so that points do not move in perfect synchronization.
+Most importantly, deformation must change the shapes of color regions and their boundaries, not merely make the entire gradient wobble.
 
-Add animation curves:
-
-- Linear
-- Ease-in
-- Ease-out
-- Ease-in-out
-- Cubic
-- Spring
-- Elastic
-- Custom curve
-
-Use uniforms for time-dependent calculations.
-
-Do not rebuild shader source every animation frame.
+Use stable, deterministic noise and preserve seamless wrapping when the edge mode is set to wrap.
 
 ---
 
-# 7. Advanced Mouse and Touch Interaction
+# 4. Add Advanced Color Blending
 
-Extend the existing interaction engine.
+Improve the existing color interpolation without breaking its current color spaces.
 
-Do not introduce a second pointer input system.
+Retain:
 
-Allow interaction to influence different aspects of the mesh independently:
+- sRGB.
+- Linear RGB.
+- OKLab.
+- OKLCH.
 
-- Point positions
-- Point influence radius
-- Field strength
-- Color
-- Saturation
-- Distortion
-- Flow direction
-- Field blending
-- Animation speed
+Improve interpolation behavior when colors are highly saturated or very different in hue.
 
-Add interaction modes:
+Add optional controls for:
 
-- Attract
-- Repel
-- Swirl
-- Push
-- Pull
-- Drag
-- Disturb
-- Ripple
-- Magnetic
-- Vortex
-- Fluid-like flow
+- Hue interpolation behavior.
+- Chroma preservation.
+- Perceptual smoothness.
+- Color transition contrast.
+- Saturation preservation.
+- Local color mixing bias.
 
-Add multiple interaction zones where supported by the existing pointer architecture.
+Prevent muddy color transitions where possible.
 
-Each interaction zone should have:
+Avoid simply increasing saturation or contrast to compensate for poor interpolation.
 
-- Radius
-- Strength
-- Falloff
-- Direction
-- Influence type
-- Velocity response
-- Pressure response
-- Decay
-- Persistence
-
-Support mouse, touch, and multiple active pointers where possible.
-
-Interaction should feel smooth and physically coherent.
-
-Do not allow interaction to permanently overwrite the original saved mesh positions unless the user explicitly chooses to edit the mesh.
+All interpolation modes must remain predictable and consistent between preview and export.
 
 ---
 
-# 8. Advanced Field Geometry
+# 5. Add a Professional Blend Controls Interface
 
-Add optional geometry generation methods for mesh fields.
+Integrate the new features into the existing MeshPanel.
 
-Explore:
+Do not redesign the entire panel.
 
-- Voronoi regions
-- Smooth Voronoi
-- Soft cell boundaries
-- Distance fields
-- Metaball-style fields
-- Signed distance field influences
-- Directional gradients
-- Radial field composition
+Organize the advanced controls into logical sections:
 
-The goal is to create visual styles that are difficult to achieve with ordinary radial gradients.
+### Global Blend
+- Overall softness.
+- Overall sharpness.
+- Global blend strength.
+- Default falloff.
+- Color mixing mode.
 
-Allow the user to combine conventional mesh interpolation with these advanced field types.
+### Local Boundaries
+- Automatic boundary detection.
+- Select boundary.
+- Boundary width.
+- Boundary softness.
+- Boundary contrast.
+- Boundary falloff.
+- Boundary deformation.
+- Reset boundary settings.
 
-Do not force all field types into one formula.
+### Point Influence
+- Point strength.
+- Influence radius.
+- Elliptical aspect.
+- Rotation.
+- Inner color retention.
+- Falloff curve.
+- Local softness.
 
-Keep algorithms modular.
+### Organic Flow
+- Distortion style.
+- Warp strength.
+- Noise scale.
+- Turbulence.
+- Direction.
+- Animation speed.
+- Flow intensity.
 
----
+### Surface Appearance
+- Optional soft lighting.
+- Highlight intensity.
+- Shadow intensity.
+- Color depth.
+- Grain.
+- Subtle surface texture.
 
-# 9. Material and Lighting Effects
+Keep the interface approachable.
 
-Add an optional material-style processing stage after mesh interpolation.
+Use progressive disclosure: basic controls should remain easy to find, while advanced controls can be expanded when needed.
 
-Support:
-
-- Soft glow
-- Bloom approximation
-- Inner glow
-- Edge glow
-- Ambient light
-- Directional light
-- Specular highlights
-- Depth-like shading
-- Soft shadows
-- Light scattering
-
-These should be optional effects.
-
-The default procedural mesh should remain a clean color field without unwanted lighting or excessive visual decoration.
-
-Do not add arbitrary colors or automatic color combinations.
-
-The user's selected palette must remain the primary source of color.
-
----
-
-# 10. Advanced Layer Composition
-
-Improve integration with ShapeForge's existing gradient layer system.
-
-Allow a procedural mesh to interact with other compatible gradient layers.
-
-Support:
-
-- Layer opacity
-- Layer blend modes
-- Layer masking
-- Field masking
-- Layer-based color influence
-- Distortion sharing
-- Animation synchronization
-
-Do not duplicate the existing gradient layer engine.
-
-Use the existing layer architecture.
-
-Where possible, let multiple procedural mesh layers share common shader resources while retaining independent configurations.
+Do not overwhelm the normal Mesh Builder with unnecessary controls.
 
 ---
 
-# 11. Advanced Editor Experience
+# 6. Reproduce Sophisticated Fluid Gradient Styles
 
-Keep the existing mesh editor.
+Create new mesh presets using the upgraded engine.
 
-Add an Advanced Mesh panel rather than placing dozens of new controls in the primary editor.
+Include at least:
 
-Organize it into sections:
+1. Neon Liquid — vivid pink, purple, orange, cyan and deep blue with mixed sharp and soft boundaries.
+2. Soft Sculpted — warm peach, coral and red with broad smooth transitions.
+3. Aurora Flow — cyan, blue, violet and green with organic movement.
+4. Molten Flow — orange, red and yellow with narrow flowing boundaries.
+5. Deep Ocean — dark navy, blue, teal and cyan.
+6. Chromatic Liquid — highly saturated contrasting colors with irregular boundaries.
+7. Atmospheric — wide, extremely soft color regions.
+8. Fluid Contrast — alternating wide and narrow transitions in one composition.
 
-1. Interpolation
-2. Point Influence
-3. Field Composition
-4. Color Processing
-5. Distortion
-6. Animation
-7. Interaction
-8. Material and Lighting
-9. Performance
-
-Add useful presets for individual sections.
-
-Examples:
-
-- Soft Aurora
-- Liquid Atmosphere
-- Organic Bloom
-- Deep Nebula
-- Crystal Flow
-- Soft Glass
-- Fluid Color Field
-- Dream Gradient
-- Magnetic Color Field
-- Atmospheric Light
-
-Presets should be real configurations that use supported engine capabilities.
-
-They must not depend on hardcoded visual hacks.
-
-Allow saving and loading custom configurations.
+Presets must configure actual field parameters and point arrangements. Do not use baked reference images.
 
 ---
 
-# 12. Performance and GPU Architecture
+# 7. Improve Rendering Performance
 
-This feature must remain efficient.
+The new system must be practical for interactive editing.
 
-Use the existing shared WebGL context and renderer.
-
-Do not create a separate WebGL context for every field or mesh layer.
-
-Prioritize:
-
-- Reusable shader programs
-- Uniform-only animation updates
-- Cached field calculations where possible
-- Efficient point data storage
-- Appropriate point-capacity tiers
-- Adaptive resolution
-- Render-on-demand for static scenes
-- Shared animation scheduling
-- Efficient render-target reuse
-- Avoiding unnecessary texture uploads
-- Avoiding unnecessary shader recompilation
-- Skipping disabled effects
-- GPU capability detection
-
-Analyze shader instruction count and uniform limits.
-
-Do not implement every advanced algorithm in one giant fragment shader.
-
-Use modular shader generation and feature-specific code injection.
-
-If a feature requires an expensive preprocessing step, explain the tradeoff and choose an efficient architecture.
-
-Ensure low-end mobile devices have a sensible fallback.
-
----
-
-# 13. JSON Configuration and Reusability
-
-The advanced mesh engine must be fully configurable through JSON.
-
-Create a versioned configuration schema.
-
-It should describe:
-
-- Mesh points
-- Interpolation
-- Influence
-- Fields
-- Field composition
-- Color processing
-- Distortion
-- Animation
-- Interaction
-- Material effects
-- Performance settings
+The current CPU renderer evaluates the field across pixels and mesh points. Do not make the preview significantly slower by adding expensive calculations without optimization.
 
 Requirements:
 
-- Schema validation
-- Default values
-- Backward compatibility
-- Safe loading
-- Unknown-field handling
-- Version migration
-- Export and import
-- Useful error messages
+- Maintain a lightweight interactive preview.
+- Introduce adaptive preview resolution.
+- Use higher resolution when the user stops dragging or exports.
+- Avoid unnecessary full-field recalculation.
+- Cache reusable point and boundary data.
+- Avoid allocating large temporary arrays per pixel.
+- Reuse prepared field data when possible.
+- Support efficient GPU rendering where appropriate.
+- Keep CPU fallback support.
+- Avoid excessive React re-renders during point dragging.
+- Pause unnecessary animation when the layer is not visible.
+- Respect reduced-motion preferences.
 
-The configuration must contain actual supported settings, not imaginary options.
+Investigate whether the existing Procedural WebGL renderer can share the upgraded field calculations or settings.
 
-Create an accurate capability reference that another AI or developer can read to generate valid configurations.
-
----
-
-# 14. Testing
-
-Create meaningful tests for:
-
-- Each interpolation method
-- Point influence
-- Field composition
-- Color-space interpolation
-- Distortion combinations
-- Animation
-- Interaction
-- JSON loading and validation
-- Project migration
-- GPU capacity
-- Multiple layers
-- Mobile performance
-
-Use reproducible visual test scenes.
-
-Verify that every UI control actually changes the output.
-
-Do not accept controls that only update JSON without affecting the rendered result.
+Do not create two implementations that gradually produce different results.
 
 ---
 
-# 15. Strict Implementation Rules
+# 8. Export Must Preserve the Real Gradient
 
-- Inspect the existing implementation first.
-- Preserve the current CSS mesh renderer.
-- Preserve the existing procedural mesh implementation.
-- Reuse existing MeshPoint data.
-- Reuse the procedural shader engine.
-- Reuse the shared renderer.
-- Reuse existing animation and interaction infrastructure.
-- Do not create another WebGL context.
-- Do not introduce unnecessary dependencies.
-- Do not break existing projects.
-- Do not silently remove unsupported features.
-- Do not create fake controls.
-- Do not claim an algorithm is implemented when it is only a placeholder.
-- Do not rewrite unrelated parts of ShapeForge.
+This is essential.
 
-Implement incrementally.
+The upgraded field must not become a static image during normal HTML export.
 
-Before major changes, provide a short architecture plan.
+Preserve the existing baked PNG fallback, but ensure the live renderer can reproduce the upgraded field.
 
-After implementation, report:
+Support:
 
-1. Files changed.
-2. Algorithms actually implemented.
-3. Existing systems reused.
-4. Performance impact.
-5. Tests executed and results.
-6. Known limitations.
+- Static HTML export.
+- Animated HTML export.
+- Canvas-based rendering.
+- PNG export at user-selected resolution.
+- SVG static fallback where applicable.
+- CSS output for the existing standard radial-gradient renderer.
 
-## Final goal
+The exported HTML runtime must support the same boundary blending, falloff, color interpolation, and organic deformation as the studio renderer.
 
-I want the ShapeForge Procedural Mesh Gradient engine to become much more than a collection of radial gradients.
+Add support for animating:
 
-It should be capable of creating highly customizable, organic, fluid, atmospheric, geometric, and interactive color fields.
+- Organic warp.
+- Flow.
+- Point position.
+- Point size.
+- Point strength.
+- Point opacity.
+- Point color where supported by the existing animation system.
 
-The user should be able to create complex results visually through controls, rather than needing to write GLSL manually.
+Make sure the exported runtime receives the required point and boundary settings.
 
-Prioritize genuine rendering capabilities, mathematical quality, and creative flexibility over simply increasing the number of UI options.
+The baked fallback should display the correct initial composition before JavaScript starts or when JavaScript is unavailable.
+
+Do not silently substitute the old radial-gradient rendering when an advanced field is enabled.
+
+Clearly distinguish static SVG output from genuinely animated HTML output.
+
+---
+
+# 9. Backward Compatibility and Data Model
+
+Extend the existing `MeshFieldSettings` and mesh-point data structures carefully.
+
+Requirements:
+
+- Existing projects must load unchanged.
+- Missing new settings must receive safe defaults.
+- Validate and normalize all new values.
+- Preserve stable point IDs.
+- Preserve existing undo/redo behavior.
+- Preserve existing point groups and effects.
+- Preserve existing animation properties.
+- Avoid destructive migrations.
+- Ensure import/export serialization includes the new settings.
+
+If boundary overrides are introduced, store them in a stable, version-compatible structure.
+
+Do not store derived boundary geometry when it can be recalculated reliably.
+
+---
+
+# 10. Testing and Quality Assurance
+
+Add tests for:
+
+- Global and local softness.
+- Different softness on different color boundaries.
+- Overlapping point influences.
+- Different falloff curves.
+- Strongly contrasting colors.
+- OKLab and OKLCH interpolation.
+- Organic deformation.
+- Deterministic rendering.
+- Wrap edge continuity.
+- CPU/GPU parity where applicable.
+- Preview/export consistency.
+- Backward-compatible project loading.
+- Boundary settings serialization.
+- Animated export behavior.
+
+Verify that no new feature breaks the existing CSS mesh, Smooth Mesh Field, or Procedural WebGL paths.
+
+Use visual regression examples with deliberately different local transition widths.
+
+---
+
+# Final Acceptance Criteria
+
+The upgraded normal Mesh Builder should be able to create all of the following in a single composition:
+
+- Extremely soft, blurry transitions in some regions.
+- Narrow, crisp but still smoothly blended transitions elsewhere.
+- Large irregular flowing color regions.
+- Organic curved boundaries.
+- Multiple colors merging naturally.
+- Smooth sculpted-looking warm gradients.
+- Highly saturated liquid gradients with strong color separation.
+- Animated organic color fields.
+
+The user should be able to achieve these results by editing ordinary mesh points and adjusting the new local blend controls.
+
+**The most important objective is not adding more blur. It is giving the user precise control over the shape, width, softness, and deformation of color transitions throughout one continuous 2D mesh field.**
+
+Before implementation, inspect the complete rendering and export pipeline, identify the correct integration points, and provide a concise implementation plan. Then implement incrementally without replacing unrelated systems. Run the relevant tests and report exactly what was changed, what works, and what remains unsupported.

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { FIELD_SPACES, hexToUnit } from './colorScience';
 import { prepareMeshField, renderMeshField, sampleMeshField, type MeshFieldInput } from './meshField';
-import { MESH_EDGES, MESH_FIELD_METHODS, MESH_STYLES, normalizeMeshField } from './meshFieldSettings';
+import { FLUID_MESH_PRESETS, MESH_EDGES, MESH_FIELD_METHODS, MESH_STYLES, meshBoundaryKey, normalizeMeshField, normalizePointField } from './meshFieldSettings';
 
 const four = (over: Partial<MeshFieldInput['points'][number]> = {}): MeshFieldInput => ({
   base: '', core: 40, seed: 7,
@@ -88,6 +88,48 @@ test('per-point strength and anisotropy change the result', () => {
   assert.ok(strong[0] > weak[0] + 0.02, 'a stronger red point should pull the centre redder');
   const stretched = px({ ...four({ aspect: 4, angle: 0 }) }, {}, 0.55, 0.25, 1.5), round = px(four(), {}, 0.55, 0.25, 1.5);
   assert.ok(Math.abs(stretched[0] - round[0]) > 0.01, 'stretching the ellipse along x should change the colour along x');
+});
+
+test('point falloff profiles and local softness change the field continuously', () => {
+  const input: MeshFieldInput = { points: [
+    { id: 'warm', x: 25, y: 50, color: '#ff1200', alpha: 1, size: 38, falloff: 'gaussian', localSoftness: 0.9 },
+    { id: 'cool', x: 75, y: 50, color: '#001dff', alpha: 1, size: 38, falloff: 'smootherstep', localSharpness: 0.8 },
+  ] };
+  const broad = px(input, { automaticBoundaries: true }, 0.43, 0.5, 1);
+  const crisp = px(input, { automaticBoundaries: false }, 0.43, 0.5, 1);
+  assert.ok(Math.hypot(...broad.slice(0, 3).map((value, index) => value - crisp[index])) > 0.01);
+  const changedProfile = px({ ...input, points: input.points.map(point => ({ ...point, falloff: 'power' as const })) }, {}, 0.38, 0.5, 1);
+  const originalProfile = px({ ...input, points: input.points.map(point => ({ ...point, falloff: 'gaussian' as const })) }, {}, 0.38, 0.5, 1);
+  assert.ok(Math.hypot(...changedProfile.slice(0, 3).map((value, index) => value - originalProfile[index])) > 0.01);
+});
+
+test('pair overrides change only their selected boundary and normalize safely', () => {
+  const input: MeshFieldInput = { points: [
+    { id: 'red', x: 18, y: 50, color: '#ff0000', alpha: 1, size: 34 },
+    { id: 'blue', x: 50, y: 50, color: '#0000ff', alpha: 1, size: 34 },
+    { id: 'green', x: 84, y: 50, color: '#00ff00', alpha: 1, size: 34 },
+  ] };
+  const key = meshBoundaryKey('red', 'blue');
+  const baseline = px(input, { sharpness: 0.55 }, 0.42, 0.5, 1);
+  const adjusted = px(input, {
+    sharpness: 0.55,
+    boundaryOverrides: { [key]: { width: 0.4, softness: 0.8, contrast: 2, falloff: 'smootherstep', deformation: 0.2, bias: 0.1 } },
+  }, 0.42, 0.5, 1, 0.7);
+  assert.ok(Math.hypot(...baseline.slice(0, 3).map((value, index) => value - adjusted[index])) > 0.01);
+  const normalized = normalizeMeshField({ boundaryOverrides: { [key]: { width: 99, softness: -1, contrast: 9, deformation: 3, bias: -4 } } });
+  assert.deepEqual(normalized.boundaryOverrides[key], { width: 3, softness: 0, contrast: 3, deformation: 1, bias: -1 });
+});
+
+test('new point controls clamp values and fluid presets enable editable field styles', () => {
+  assert.deepEqual(normalizePointField({ localSharpness: 4, localSoftness: -1, innerRetention: 120, falloffPower: 0 }), {
+    localSharpness: 1, localSoftness: 0, innerRetention: 100, falloffPower: 0.25,
+  });
+  assert.equal(FLUID_MESH_PRESETS.length, 8);
+  FLUID_MESH_PRESETS.forEach(preset => {
+    const settings = normalizeMeshField({ ...preset.field, enabled: true });
+    assert.equal(settings.enabled, true);
+    assert.ok(preset.colors.length >= 4);
+  });
 });
 
 test('a point colour dominates at its own centre, in every kernel', () => {

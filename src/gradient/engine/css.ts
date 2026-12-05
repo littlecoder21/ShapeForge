@@ -432,9 +432,9 @@ export function selectorFor(project: GradientProject) {
 }
 
 /** What goes inside a layer's element in exported markup: text, the mesh-field canvas, or the stacked mesh points. */
-export function layerInnerHtml(l: GradientLayer, project: GradientProject): string {
+export function layerInnerHtml(l: GradientLayer, project: GradientProject, animationKey?: string, animationScale = 1): string {
   if (l.text) return `<span class="g-text">${htmlEscape(l.text.content)}</span>`;
-  if (usesMeshField(l)) return meshFieldCanvasHtml(l, project.canvas);
+  if (usesMeshField(l)) return meshFieldCanvasHtml(l, project.canvas, animationKey ? { key: animationKey, scale: animationScale } : undefined);
   if (l.type === 'mesh') return [...l.mesh.points].map((point, index) => ({ point, index })).reverse().map(({ index }) => `<i class="mesh-point-${index}"></i>`).join('');
   return '';
 }
@@ -452,7 +452,11 @@ export function layeredOutput(project: GradientProject, build: LayeredBuildOptio
   const visible = project.layers.filter(l => l.visible);
   const defs = effectDefs(project, names);
   const anyAnim = visible.some(l => l.anim.enabled && l.anim.tracks.length);
-  const rows = [...visible].reverse().map(l => `  <i class="${prefix} ${names.cls(l)}">${layerInnerHtml(l, project)}</i>`);
+  const rows = [...visible].reverse().map(l => {
+    const animationKey = `${names.scope}-${names.cls(l)}`;
+    const animationScale = 1 + 2 * bleedOf(l, project.canvas);
+    return `  <i class="${prefix} ${names.cls(l)}">${layerInnerHtml(l, project, animationKey, animationScale)}</i>`;
+  });
   const placement = build.background ? ` ${BG_ATTRIBUTE}` : build.overlay ? ` ${OVERLAY_ATTRIBUTE}` : '';
   const html = `<div ${root.attr}${placement} aria-hidden="true">\n${rows.join('\n')}${defs ? `\n  <svg width="0" height="0" style="position:absolute"><defs>${defs}</defs></svg>` : ''}\n</div>`;
   const sectionLayer = !!build.background || !!build.overlay;

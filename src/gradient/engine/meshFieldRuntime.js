@@ -110,16 +110,22 @@ function rng(seed) {
 }
 
 /* ───────── the field ───────── */
-const DEFAULTS = { method: 'gaussian', space: 'oklab', spread: 1, sharpness: 0.42, edge: 'extend', warp: 0, warpScale: 2, flow: 0.25, grain: 0, saturation: 1, contrast: 1 };
+const DEFAULTS = { method: 'gaussian', space: 'oklab', spread: 1, sharpness: 0.42, edge: 'extend', warp: 0, warpScale: 2, flow: 0.25, grain: 0, saturation: 1, contrast: 1, blendStrength: 1, defaultFalloff: 'gaussian', automaticBoundaries: true, boundaryOverrides: {} };
+
+function boundaryKey(firstId, secondId) {
+  return [firstId, secondId].sort().map(encodeURIComponent).join('::');
+}
 
 function prepareMeshField(input, raw, aspect, time) {
   const settings = Object.assign({}, DEFAULTS, raw || {});
   const pts = input.points.slice(0, 128), n = pts.length, H = 1 / Math.max(0.05, aspect);
+  const ids = pts.map((pt, i) => pt.id == null ? String(i) : pt.id);
   const f64 = () => new Float64Array(n);
   const p = {
-    n, settings, aspect, H, time: time || 0, seed: input.seed == null ? 7 : input.seed,
+    n, settings, ids, falloffs: pts.map(pt => pt.falloff), aspect, H, time: time || 0, seed: input.seed == null ? 7 : input.seed,
     base: input.base ? hexToUnit(input.base) : null,
-    cx: f64(), cy: f64(), cs: f64(), sn: f64(), ix: f64(), iy: f64(), lnS: f64(), plateau: f64(), alpha: f64(), e0: f64(), e1: f64(), e2: f64(), conf: f64(), lw: f64(),
+    cx: f64(), cy: f64(), cs: f64(), sn: f64(), ix: f64(), iy: f64(), offsetX: f64(), offsetY: f64(), lnS: f64(), plateau: f64(), alpha: f64(), e0: f64(), e1: f64(), e2: f64(), conf: f64(), lw: f64(),
+    sharpness: f64(), softness: f64(), falloffPower: f64(), boundaryMatrix: new Array(n * n),
     warpAmt: settings.warp * 0.13, phase: [],
   };
   const r = rng((input.seed == null ? 7 : input.seed) * 977 + 5);
@@ -127,6 +133,7 @@ function prepareMeshField(input, raw, aspect, time) {
   const meshCore = input.core == null ? 40 : input.core;
   pts.forEach((pt, i) => {
     const t = pt.transform || {};
+    p.offsetX[i] = t.x || 0; p.offsetY[i] = t.y || 0;
     p.cx[i] = (pt.x + (t.x || 0)) / 100;
     p.cy[i] = ((pt.y + (t.y || 0)) / 100) * H;
     const radius = Math.max(0.01, (pt.size * (t.scale == null ? 1 : t.scale)) / 100) * settings.spread;
@@ -135,17 +142,43 @@ function prepareMeshField(input, raw, aspect, time) {
     p.cs[i] = Math.cos(angle); p.sn[i] = Math.sin(angle);
     p.ix[i] = 1 / (radius * stretch); p.iy[i] = stretch / radius;
     p.lnS[i] = Math.log(Math.max(1e-4, pt.strength == null ? 1 : pt.strength));
-    p.plateau[i] = (Math.min(100, Math.max(0, pt.core == null ? meshCore : pt.core)) / 100) * 0.3;
+    p.plateau[i] = (Math.min(100, Math.max(0, pt.innerRetention == null ? (pt.core == null ? meshCore : pt.core) : pt.innerRetention)) / 100) * 0.3;
+    p.sharpness[i] = pt.localSharpness == null ? settings.sharpness : Math.min(1, Math.max(0, pt.localSharpness));
+    p.softness[i] = Math.min(1, Math.max(0, pt.localSoftness == null ? 0 : pt.localSoftness));
+    p.falloffPower[i] = Math.min(6, Math.max(0.25, pt.falloffPower == null ? 2 : pt.falloffPower));
     p.alpha[i] = clamp01(pt.alpha);
     const e = encodeColor(hexToUnit(pt.color), settings.space);
     p.e0[i] = e[0]; p.e1[i] = e[1]; p.e2[i] = e[2];
     p.conf[i] = settings.space === 'oklch' ? e[1] / (e[1] + 0.03) : 1;
   });
+  const overrides = settings.boundaryOverrides && typeof settings.boundaryOverrides === 'object' ? settings.boundaryOverrides : {};
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    const boundary = overrides[boundaryKey(ids[i], ids[j])];
+    p.boundaryMatrix[i * n + j] = boundary;
+    p.boundaryMatrix[j * n + i] = boundary;
+  }
   return p;
 }
 
+function falloffWeight(falloff, t, power) {
+  const x = Math.min(1, Math.max(0, t));
+  switch (falloff) {
+    case 'smoothstep': return 1 - x * x * (3 - 2 * x);
+    case 'smootherstep': return 1 - x * x * x * (x * (x * 6 - 15) + 10);
+    case 'exponential': return Math.exp(-5 * x);
+    case 'power': return Math.pow(1 - x, 2);
+    case 'custom': return Math.pow(1 - x, power);
+    default: return Math.exp(-4.5 * x * x);
+  }
+}
+
 function logit(f, i, q2) {
-  const sharp = f.settings.sharpness;
+  const sharp = f.sharpness[i];
+  if (f.falloffs[i]) {
+    const radius = Math.sqrt(q2);
+    const t = Math.max(0, (radius - f.plateau[i]) / Math.max(1e-4, 1 - f.plateau[i]));
+    return f.lnS[i] + Math.log(falloffWeight(f.falloffs[i], t, f.falloffPower[i]) + 2e-8);
+  }
   switch (f.settings.method) {
     case 'idw': return f.lnS[i] - 0.5 * mixn(1.6, 4.2, sharp) * Math.log(q2 + 0.03);
     case 'imq': { const e = mixn(2.5, 9, sharp); return f.lnS[i] - Math.log(1 + e * e * q2); }
@@ -160,6 +193,34 @@ function logit(f, i, q2) {
       return f.lnS[i] - mixn(2.5, 16, sharp) * e * e;
     }
   }
+}
+
+function shapeBoundary(t, falloff, softness) {
+  const x = clamp01(t);
+  if (softness <= 0) return x;
+  let shaped = x;
+  switch (falloff) {
+    case 'gaussian': {
+      const z = x - 0.5;
+      shaped = 0.5 + Math.sign(z) * (1 - Math.exp(-8 * Math.abs(z))) / (2 * (1 - Math.exp(-4)));
+      break;
+    }
+    case 'smoothstep': shaped = x * x * (3 - 2 * x); break;
+    case 'smootherstep': shaped = x * x * x * (x * (x * 6 - 15) + 10); break;
+    case 'exponential': shaped = (Math.exp(5 * x) - 1) / (Math.exp(5) - 1); break;
+    case 'power': shaped = (x * x) / (x * x + (1 - x) * (1 - x) + 1e-12); break;
+    case 'custom': shaped = (Math.pow(x, 2.4)) / (Math.pow(x, 2.4) + Math.pow(1 - x, 2.4) + 1e-12); break;
+  }
+  return mixn(x, shaped, softness);
+}
+
+function deformBoundary(f, u, v, amount) {
+  if (amount <= 0) return 0;
+  if (f.settings.edge === 'wrap') {
+    const phase = f.time * f.settings.flow * 0.15 * TAU;
+    return (Math.sin(TAU * (2 * u + 3 * v) + phase) + Math.sin(TAU * (5 * u - 2 * v) - phase * 0.7)) * amount * 0.7;
+  }
+  return fbm(u * f.settings.warpScale + f.seed * 0.01, v * f.settings.warpScale - f.time * f.settings.flow * 0.05, f.seed + 41, 3) * amount * 1.4;
 }
 
 function grade(rgb, saturation, contrast) {
@@ -187,14 +248,32 @@ function sampleMeshField(f, u, v, out) {
     }
   }
   const wrap = s.edge === 'wrap', lw = f.lw;
-  let max = -Infinity;
+  let max = -Infinity, first = -1, second = -1;
   for (let i = 0; i < n; i++) {
     let dx = X - f.cx[i], dy = Y - f.cy[i];
     if (wrap) { dx -= Math.round(dx); dy -= Math.round(dy / f.H) * f.H; }
     const rx = (dx * f.cs[i] + dy * f.sn[i]) * f.ix[i], ry = (dy * f.cs[i] - dx * f.sn[i]) * f.iy[i];
     const l = logit(f, i, rx * rx + ry * ry);
     lw[i] = l;
-    if (l > max) max = l;
+    if (l > max) { second = first; first = i; max = l; }
+    else if (second < 0 || l > lw[second]) second = i;
+  }
+  if (first >= 0 && second >= 0) {
+    const boundary = f.boundaryMatrix[first * n + second];
+    const softness = boundary && boundary.softness != null ? boundary.softness : (boundary ? 0.5 : (f.softness[first] + f.softness[second]) * 0.5);
+    if (boundary || (s.automaticBoundaries && (softness > 0 || s.blendStrength !== 1))) {
+      const width = boundary && boundary.width != null ? boundary.width : 1;
+      const contrast = (boundary && boundary.contrast != null ? boundary.contrast : 1) * s.blendStrength;
+      const deformation = deformBoundary(f, u, v, boundary && boundary.deformation != null ? boundary.deformation : 0);
+      const bias = (boundary && boundary.bias != null ? boundary.bias : 0) * 2;
+      const delta = (lw[first] - lw[second] + bias + deformation) * contrast / width;
+      const t = 1 / (1 + Math.exp(-Math.max(-40, Math.min(40, delta))));
+      const shaped = shapeBoundary(t, boundary && boundary.falloff ? boundary.falloff : s.defaultFalloff, softness);
+      const pairMax = Math.max(lw[first], lw[second]);
+      const pairLogSum = pairMax + Math.log(Math.exp(lw[first] - pairMax) + Math.exp(lw[second] - pairMax));
+      lw[first] = pairLogSum + Math.log(Math.max(1e-12, shaped));
+      lw[second] = pairLogSum + Math.log(Math.max(1e-12, 1 - shaped));
+    }
   }
   let sum = 0, a0 = 0, a1 = 0, a2 = 0, alpha = 0, raw = 0;
   const lch = s.space === 'oklch', fade = s.edge === 'fade';
@@ -235,6 +314,25 @@ function renderPreparedMeshField(f, width, height, options) {
   return data;
 }
 
+function updateAnimatedPoints(field, canvas, animation) {
+  if (!animation || !animation.points || typeof getComputedStyle !== 'function') return;
+  const parent = canvas.parentElement || canvas;
+  const style = getComputedStyle(parent);
+  const scale = Number.isFinite(animation.scale) && animation.scale > 0 ? animation.scale : 1;
+  for (let i = 0; i < field.n; i++) {
+    const vars = animation.points[field.ids[i]];
+    if (!vars) continue;
+    if (vars.x) {
+      const value = parseFloat(style.getPropertyValue(vars.x));
+      if (Number.isFinite(value)) field.cx[i] = (value * scale - 50 * (scale - 1) + field.offsetX[i]) / 100;
+    }
+    if (vars.y) {
+      const value = parseFloat(style.getPropertyValue(vars.y));
+      if (Number.isFinite(value)) field.cy[i] = ((value * scale - 50 * (scale - 1) + field.offsetY[i]) / 100) * field.H;
+    }
+  }
+}
+
 /* ───────── page script: paints exported canvases ───────── */
 const PREVIEW_EDGE = 192;
 
@@ -252,8 +350,10 @@ function mountMeshFields(root) {
     const height = Math.max(1, Math.round(config.height || (aspect >= 1 ? PREVIEW_EDGE / aspect : PREVIEW_EDGE)));
     canvas.width = width; canvas.height = height;
     const field = prepareMeshField(config.input, config.settings, aspect, 0);
-    const animate = field.settings.warp > 0 && field.settings.flow > 0 && !reduceMotion;
+    const hasAnimatedPoints = !!(config.animation && config.animation.points && Object.keys(config.animation.points).length);
+    const animate = ((field.settings.warp > 0 && field.settings.flow > 0) || hasAnimatedPoints) && !reduceMotion;
     const paint = () => {
+      if (!reduceMotion && hasAnimatedPoints) updateAnimatedPoints(field, canvas, config.animation);
       const image = context.createImageData(width, height);
       image.data.set(renderPreparedMeshField(field, width, height));
       context.putImageData(image, 0, 0);

@@ -67,7 +67,12 @@ function LayeredArt({ project: source, rootClass, playing = false, interactiveSh
         || (l.shader.procedural?.enabled && l.shader.procedural.mode === 'full' && l.shader.procedural.mesh.render === 'unified-field'))
         && (!singleLayer.active || l.id === singleLayer.hostId)
         && <InteractiveCanvas project={project} layer={l} interactive={interactiveShaders} />}
-      {meshFieldEnabled && <MeshFieldCanvas layer={l} canvas={project.canvas} />}
+      {meshFieldEnabled && <MeshFieldCanvas
+        layer={l}
+        canvas={project.canvas}
+        animationKey={`${rootClass}-${stableNames.cls(l)}`}
+        animationScale={1 + 2 * bleedOf(l, project.canvas)}
+      />}
       {net && <NetLiveCanvas net={l.net!} canvas={project.canvas} bleed={bleedOf(l, project.canvas)} playing={playing} testId={`gs-net-${l.id}`} />}
       {halftone && <HalftoneCanvas doc={l.halftone!} canvas={project.canvas} bleed={bleedOf(l, project.canvas)} playing={playing} testId={`gs-halftone-${l.id}`} sourceRaster={halftoneSources.get(l.id)} sourceKey={halftoneSources.get(l.id)?.key} trailFxRuntimeRef={trailFxRuntimeRef} />}
       {l.text

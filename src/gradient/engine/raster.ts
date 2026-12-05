@@ -50,8 +50,10 @@ function fillLayer(ctx: CanvasRenderingContext2D, layer: GradientLayer, project:
   if (layer.type === 'mesh') {
     if (layer.mesh.field.enabled) {
       const points = layer.mesh.points.map(point => ({
-        x: point.x, y: point.y, color: point.color, alpha: point.alpha, size: point.size,
+        id: point.id, x: point.x, y: point.y, color: point.color, alpha: point.alpha, size: point.size,
         core: point.core, strength: point.strength, aspect: point.aspect, angle: point.angle,
+        falloff: point.falloff, localSharpness: point.localSharpness, localSoftness: point.localSoftness,
+        innerRetention: point.innerRetention, falloffPower: point.falloffPower,
         transform: point.transform,
       }));
       const pixelBudget = 1_500_000 / Math.max(1, points.length);

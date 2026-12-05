@@ -6,7 +6,8 @@ import { MESH_EDGES, MESH_FIELD_METHODS } from './meshFieldSettings';
 import { FIELD_SPACES } from './colorScience';
 import * as runtime from './meshFieldRuntime.js';
 import { encodePng, pngDataUri } from './png';
-import { meshFieldBakeUri, meshFieldCanvasHtml, meshFieldScript, usesMeshField } from './meshFieldExport';
+import { layeredOutput } from './css';
+import { meshFieldBakeUri, meshFieldCanvasHtml, meshFieldConfigJson, meshFieldScript, usesMeshField } from './meshFieldExport';
 import { newLayer, newProject } from './model';
 
 const points = [
@@ -29,6 +30,25 @@ test('the exported JS runtime renders the same pixels as the TypeScript field fo
     compared++;
   }
   assert.equal(compared, MESH_FIELD_METHODS.length * FIELD_SPACES.length * MESH_EDGES.length);
+});
+
+test('local boundary and per-point field controls remain byte-identical in the exported runtime', () => {
+  const input = {
+    seed: 39,
+    points: [
+      { id: 'one', x: 20, y: 45, color: '#ff3058', alpha: 1, size: 38, falloff: 'smootherstep', localSharpness: 0.8, localSoftness: 0.55, innerRetention: 24 },
+      { id: 'two', x: 54, y: 52, color: '#263dff', alpha: 0.9, size: 52, falloff: 'custom', falloffPower: 3.2 },
+      { id: 'three', x: 82, y: 49, color: '#20e6a8', alpha: 1, size: 42, falloff: 'power' },
+    ],
+  };
+  const key = ['one', 'two'].sort().join('::');
+  const settings = {
+    enabled: true, edge: 'wrap', warp: 0.42, warpScale: 2.8, flow: 0.3,
+    boundaryOverrides: { [key]: { width: 0.62, softness: 0.75, contrast: 1.8, falloff: 'smootherstep', deformation: 0.8, bias: -0.15 } },
+  };
+  const typescript = renderPreparedMeshField(prepareMeshField(input, settings, 1.4, 2.3), 37, 24);
+  const javascript = runtime.renderPreparedMeshField(runtime.prepareMeshField(input, settings, 1.4, 2.3), 37, 24);
+  assert.deepEqual(javascript, typescript);
 });
 
 test('PNG encoder output is a valid image (zlib + crc) and keeps pixels', () => {
@@ -69,6 +89,34 @@ test('field layers bake a real image and ship a canvas + script', () => {
   assert.doesNotThrow(() => new Function(script));
   const plain = newProject({ layers: [newLayer('linear')] });
   assert.equal(meshFieldScript(plain), '');
+  const configured = {
+    ...layer,
+    anim: {
+      ...layer.anim,
+      enabled: true,
+      tracks: [{ id: 'track-x', prop: 'meshX' as const, from: 18, to: 62, stopId: 'p0' }],
+    },
+    mesh: {
+      ...layer.mesh,
+      points: layer.mesh.points.map(point => ({ ...point, falloff: 'custom' as const, falloffPower: 3, localSharpness: 0.8, localSoftness: 0.4, innerRetention: 22 })),
+      field: { ...layer.mesh.field, boundaryOverrides: { 'p0::p1': { width: 0.5, softness: 0.8, deformation: 0.4 } } },
+    },
+  };
+  assert.match(meshFieldCanvasHtml(configured, project.canvas), /boundaryOverrides/);
+  const config = JSON.parse(meshFieldConfigJson(configured, project.canvas, { key: 'demo-layer-1', scale: 1.2 })) as {
+    input: { points: Array<Record<string, unknown>> };
+    settings: { boundaryOverrides: Record<string, { width: number }> };
+    animation: { scale: number; points: Record<string, { x?: string }> };
+  };
+  assert.equal(config.input.points[0].falloff, 'custom');
+  assert.equal(config.input.points[0].falloffPower, 3);
+  assert.equal(config.input.points[0].localSoftness, 0.4);
+  assert.equal(config.settings.boundaryOverrides['p0::p1'].width, 0.5);
+  assert.equal(config.animation.points.p0.x, '--demo-layer-1-mx-p0');
+  assert.equal(config.animation.scale, 1.2);
+  const layered = layeredOutput(newProject({ layers: [configured], canvas: project.canvas }));
+  assert.match(layered.html, /--gradient-canvas-layer-1-mx-p0/);
+  assert.match(meshFieldScript(project), /updateAnimatedPoints/);
 });
 
 test('moving a point changes the baked image', () => {

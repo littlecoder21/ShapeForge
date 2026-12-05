@@ -301,10 +301,15 @@
 }
 
 .gs-shader-input-btn {
-    width: auto;
-    min-width: 76px;
-    padding: 0 10px;
-    font-size: 10px;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    padding: 0;
+}
+
+.gs-shader-input-btn:disabled {
+    color: #78818a;
+    cursor: not-allowed;
 }
 
 .gs-art-root > .gs-layer-shader {
@@ -327,54 +332,6 @@
 
 .gs-art-root.gs-finished :where(.g-layer) {
     will-change: auto !important;
-}
-
-.gs-compare-half {
-    position: absolute;
-    inset: 0;
-    overflow: hidden;
-    pointer-events: none;
-}
-
-.gs-compare-divider {
-    position: absolute;
-    z-index: 3;
-    top: 0;
-    bottom: 0;
-    width: 2px;
-    background: #fff;
-    box-shadow: 0 0 8px #000;
-    pointer-events: none;
-}
-
-.gs-compare-divider span {
-    position: absolute;
-    top: 8px;
-    left: 8px;
-    padding: 3px 6px;
-    border-radius: 4px;
-    background: #111c;
-    color: #fff;
-    font: 10px var(--app-font-mono, monospace);
-}
-
-.gs-compare-divider span + span {
-    left: auto;
-    right: 8px;
-}
-
-.gs-compare-slider {
-    display: grid;
-    gap: 3px;
-    width: 92px;
-    color: #cfd6dc;
-    font: 9px var(--app-font-mono, monospace);
-}
-
-.gs-compare-slider input {
-    width: 100%;
-    margin: 0;
-    accent-color: #69dfb5;
 }
 
 .gs-overlay {
@@ -489,8 +446,15 @@
     height: 18px;
 }
 
+.gs-hud-controls {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+}
+
 /* phone layout */
 .gs-tabrow {
+    position: relative;
     flex: none;
     display: flex;
     align-items: center;
@@ -523,6 +487,8 @@
 .gs-dock {
     flex: none;
     height: min(38dvh, 360px);
+    min-height: 120px;
+    max-height: min(75dvh, calc(100dvh - 320px));
     overflow: auto;
     background: #20252b;
     padding: 12px 14px 22px;
@@ -530,8 +496,36 @@
     border-top: 1px solid #343a43;
 }
 
-.gs-dock.tall {
-    height: min(66dvh, 620px);
+.gs-dock-resize {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 14px;
+    margin: 0;
+    padding: 0 0 3px;
+    box-sizing: border-box;
+    border: 0;
+    border-radius: 0 0 6px 6px;
+    background: transparent;
+    transform: translateX(-50%);
+    touch-action: none;
+    cursor: ns-resize;
+}
+
+.gs-dock-resize::before {
+    content: '';
+    width: 22px;
+    height: 3px;
+    border-radius: 4px;
+    background: #56616a;
+}
+
+.gs-dock-resize:focus-visible::before {
+    background: #75e4bc;
 }
 
 .gs-outbar {
@@ -1784,6 +1778,68 @@
     .gs-layer {
         transition: none;
     }
+}
+
+@media (max-width: 700px), (pointer: coarse) and (max-width: 999px) {
+    .gs .gs-hud {
+        left: 8px;
+        bottom: calc(8px + env(safe-area-inset-bottom));
+        gap: 0;
+    }
+
+    .gs .gs-hud .zoom-hud {
+        display: none;
+    }
+
+    .gs .gs-hud-controls {
+        gap: 0;
+        align-items: stretch;
+        overflow: hidden;
+        border: 1px solid #39414a;
+        border-radius: 9px;
+        background: #171b20eF;
+        box-shadow: 0 4px 14px #0005;
+    }
+
+    .gs .gs-hud-controls > .gs-play-btn {
+        width: 40px;
+        min-width: 40px;
+        height: 40px;
+        padding: 0 4px;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        box-shadow: none;
+    }
+
+    .gs .gs-hud-controls > .gs-play-btn + .gs-play-btn {
+        border-left: 1px solid #39414a;
+    }
+
+    .gs .gs-hud-controls > .gs-play-btn.on {
+        background: #27342f;
+        color: #75e4bc;
+    }
+
+    .gs .gs-hud-controls > .gs-play-btn svg {
+        width: 16px;
+        height: 16px;
+    }
+
+    .gs .gs-hud-controls > .gs-play-btn > span {
+        display: none;
+    }
+
+    .gs .gs-hud-controls > .gs-shader-input-btn {
+        width: 40px;
+        min-width: 40px;
+        flex: 0 0 40px;
+        padding: 0 4px;
+        display: grid;
+        visibility: visible;
+        opacity: 1;
+    }
+
 }
 
 /* Section-background export: install steps */

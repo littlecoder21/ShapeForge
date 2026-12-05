@@ -1,6 +1,6 @@
 import { clamp01, decodeColor, ditherAt, encodeColor, hexToUnit, linearToOklab, oklabToLinear, srgbToLinear, linearToSrgb, type Vec3 } from './colorScience';
 import { fbm, hash2, rng } from './fieldNoise';
-import { normalizeMeshField, type MeshFieldSettings } from './meshFieldSettings';
+import { meshBoundaryKey, normalizeMeshField, type MeshBoundarySettings, type MeshFalloff, type MeshFieldSettings } from './meshFieldSettings';
 import type { GradientLayer } from './model';
 
 export interface MeshLayerRaster { w: number; h: number; data: Uint8ClampedArray; key: string }
@@ -12,8 +12,10 @@ export function rasterizeMeshLayer(layer: GradientLayer, width: number, height: 
   const key = `${layer.id}:${JSON.stringify([layer.mesh, layer.opacity, layer.transform, layer.effects, layer.mask])}`;
   if (layer.mesh.field.enabled) {
     const points = layer.mesh.points.map(point => ({
-      x: point.x, y: point.y, color: point.color, alpha: point.alpha, size: point.size,
-      core: point.core, strength: point.strength, aspect: point.aspect, angle: point.angle, transform: point.transform,
+      id: point.id, x: point.x, y: point.y, color: point.color, alpha: point.alpha, size: point.size,
+      core: point.core, strength: point.strength, aspect: point.aspect, angle: point.angle,
+      falloff: point.falloff, localSharpness: point.localSharpness, localSoftness: point.localSoftness,
+      innerRetention: point.innerRetention, falloffPower: point.falloffPower, transform: point.transform,
     }));
     const data = renderMeshField({ points, base: layer.mesh.base || undefined, seed: layer.mesh.seed }, layer.mesh.field, w, h, { aspect: width / Math.max(1, height) });
     if (layer.opacity < 1) for (let i = 3; i < data.length; i += 4) data[i] *= layer.opacity;
@@ -57,11 +59,13 @@ export function rasterizeMeshLayer(layer: GradientLayer, width: number, height: 
  * visible cell boundaries or hard circles unless the "Soft cells" method with high sharpness asks for them. */
 
 export interface MeshFieldPointInput {
+  id?: string;
   x: number; y: number; color: string; alpha: number;
   /** radius, % of canvas width (same unit as MeshPoint.size) */
   size: number;
   core?: number;
   strength?: number; aspect?: number; angle?: number;
+  falloff?: MeshFalloff; localSharpness?: number; localSoftness?: number; innerRetention?: number; falloffPower?: number;
   transform?: { x?: number; y?: number; scale?: number };
 }
 export interface MeshFieldInput { points: readonly MeshFieldPointInput[]; base?: string; core?: number; seed?: number }
@@ -69,6 +73,8 @@ export interface MeshFieldInput { points: readonly MeshFieldPointInput[]; base?:
 export interface PreparedMeshField {
   n: number;
   settings: MeshFieldSettings;
+  ids: string[];
+  falloffs: (MeshFalloff | undefined)[];
   aspect: number;
   /** canvas height in width units */
   H: number;
@@ -76,8 +82,11 @@ export interface PreparedMeshField {
   seed: number;
   base: Vec3 | null;
   cx: Float64Array; cy: Float64Array; cs: Float64Array; sn: Float64Array; ix: Float64Array; iy: Float64Array;
+  offsetX: Float64Array; offsetY: Float64Array;
   lnS: Float64Array; plateau: Float64Array; alpha: Float64Array;
+  sharpness: Float64Array; softness: Float64Array; falloffPower: Float64Array;
   e0: Float64Array; e1: Float64Array; e2: Float64Array;
+  boundaryMatrix: (MeshBoundarySettings | undefined)[];
   conf: Float64Array;
   lw: Float64Array;
   warpAmt: number;
@@ -89,11 +98,14 @@ const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 export function prepareMeshField(input: MeshFieldInput, raw: Partial<MeshFieldSettings> | undefined, aspect: number, time = 0): PreparedMeshField {
   const settings = normalizeMeshField(raw);
   const pts = input.points.slice(0, 128), n = pts.length, H = 1 / Math.max(0.05, aspect);
+  const ids = pts.map((pt, i) => pt.id ?? String(i));
   const f64 = () => new Float64Array(n);
   const p: PreparedMeshField = {
-    n, settings, aspect, H, time, seed: input.seed ?? 7,
+    n, settings, ids, falloffs: pts.map(pt => pt.falloff), aspect, H, time, seed: input.seed ?? 7,
     base: input.base ? hexToUnit(input.base) : null,
-    cx: f64(), cy: f64(), cs: f64(), sn: f64(), ix: f64(), iy: f64(), lnS: f64(), plateau: f64(), alpha: f64(), e0: f64(), e1: f64(), e2: f64(), conf: f64(), lw: f64(),
+    cx: f64(), cy: f64(), cs: f64(), sn: f64(), ix: f64(), iy: f64(), offsetX: f64(), offsetY: f64(), lnS: f64(), plateau: f64(), alpha: f64(), e0: f64(), e1: f64(), e2: f64(), conf: f64(), lw: f64(),
+    sharpness: f64(), softness: f64(), falloffPower: f64(),
+    boundaryMatrix: new Array(n * n),
     warpAmt: settings.warp * 0.13, phase: [],
   };
   const r = rng((input.seed ?? 7) * 977 + 5);
@@ -101,6 +113,7 @@ export function prepareMeshField(input: MeshFieldInput, raw: Partial<MeshFieldSe
   const meshCore = input.core ?? 40;
   pts.forEach((pt, i) => {
     const t = pt.transform ?? {};
+    p.offsetX[i] = t.x ?? 0; p.offsetY[i] = t.y ?? 0;
     p.cx[i] = (pt.x + (t.x ?? 0)) / 100;
     p.cy[i] = ((pt.y + (t.y ?? 0)) / 100) * H;
     const radius = Math.max(0.01, (pt.size * (t.scale ?? 1)) / 100) * settings.spread;
@@ -109,19 +122,44 @@ export function prepareMeshField(input: MeshFieldInput, raw: Partial<MeshFieldSe
     p.cs[i] = Math.cos(angle); p.sn[i] = Math.sin(angle);
     p.ix[i] = 1 / (radius * stretch); p.iy[i] = stretch / radius;
     p.lnS[i] = Math.log(Math.max(1e-4, pt.strength ?? 1));
-    p.plateau[i] = (Math.min(100, Math.max(0, pt.core ?? meshCore)) / 100) * 0.3;
+    p.plateau[i] = (Math.min(100, Math.max(0, pt.innerRetention ?? pt.core ?? meshCore)) / 100) * 0.3;
+    p.sharpness[i] = pt.localSharpness === undefined ? settings.sharpness : Math.min(1, Math.max(0, pt.localSharpness));
+    p.softness[i] = Math.min(1, Math.max(0, pt.localSoftness ?? 0));
+    p.falloffPower[i] = Math.min(6, Math.max(0.25, pt.falloffPower ?? 2));
     p.alpha[i] = clamp01(pt.alpha);
     const e = encodeColor(hexToUnit(pt.color), settings.space);
     p.e0[i] = e[0]; p.e1[i] = e[1]; p.e2[i] = e[2];
     // OKLCH: greys have no meaningful hue, so they must not drag the blended hue around
     p.conf[i] = settings.space === 'oklch' ? e[1] / (e[1] + 0.03) : 1;
   });
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    const boundary = settings.boundaryOverrides[meshBoundaryKey(ids[i], ids[j])];
+    p.boundaryMatrix[i * n + j] = boundary;
+    p.boundaryMatrix[j * n + i] = boundary;
+  }
   return p;
+}
+
+function falloffWeight(falloff: MeshFalloff, t: number, power: number): number {
+  const x = Math.min(1, Math.max(0, t));
+  switch (falloff) {
+    case 'smoothstep': return 1 - x * x * (3 - 2 * x);
+    case 'smootherstep': return 1 - x * x * x * (x * (x * 6 - 15) + 10);
+    case 'exponential': return Math.exp(-5 * x);
+    case 'power': return Math.pow(1 - x, 2);
+    case 'custom': return Math.pow(1 - x, power);
+    default: return Math.exp(-4.5 * x * x);
+  }
 }
 
 /** Kernel logit (log of the unnormalised weight) for one point at normalised squared distance q2. */
 function logit(f: PreparedMeshField, i: number, q2: number): number {
-  const sharp = f.settings.sharpness;
+  const sharp = f.sharpness[i];
+  if (f.falloffs[i]) {
+    const radius = Math.sqrt(q2);
+    const t = Math.max(0, (radius - f.plateau[i]) / Math.max(1e-4, 1 - f.plateau[i]));
+    return f.lnS[i] + Math.log(falloffWeight(f.falloffs[i]!, t, f.falloffPower[i]) + 2e-8);
+  }
   switch (f.settings.method) {
     // The constants below are calibrated so that at the default sharpness every point's own colour stays clearly visible at its
     // centre while neighbouring colours still blend smoothly (too wide a kernel averages everything into a muddy diagonal).
@@ -141,6 +179,34 @@ function logit(f: PreparedMeshField, i: number, q2: number): number {
 }
 
 const TAU = Math.PI * 2;
+function shapeBoundary(t: number, falloff: MeshFalloff, softness: number): number {
+  const x = clamp01(t);
+  if (softness <= 0) return x;
+  let shaped = x;
+  switch (falloff) {
+    case 'gaussian': {
+      const z = x - 0.5;
+      shaped = 0.5 + Math.sign(z) * (1 - Math.exp(-8 * Math.abs(z))) / (2 * (1 - Math.exp(-4)));
+      break;
+    }
+    case 'smoothstep': shaped = x * x * (3 - 2 * x); break;
+    case 'smootherstep': shaped = x * x * x * (x * (x * 6 - 15) + 10); break;
+    case 'exponential': shaped = (Math.exp(5 * x) - 1) / (Math.exp(5) - 1); break;
+    case 'power': shaped = (x * x) / (x * x + (1 - x) * (1 - x) + 1e-12); break;
+    case 'custom': shaped = (x ** 2.4) / (x ** 2.4 + (1 - x) ** 2.4 + 1e-12); break;
+  }
+  return mix(x, shaped, softness);
+}
+
+function deformBoundary(f: PreparedMeshField, u: number, v: number, amount: number): number {
+  if (amount <= 0) return 0;
+  if (f.settings.edge === 'wrap') {
+    const phase = f.time * f.settings.flow * 0.15 * TAU;
+    return (Math.sin(TAU * (2 * u + 3 * v) + phase) + Math.sin(TAU * (5 * u - 2 * v) - phase * 0.7)) * amount * 0.7;
+  }
+  return fbm(u * f.settings.warpScale + f.seed * 0.01, v * f.settings.warpScale - f.time * f.settings.flow * 0.05, f.seed + 41, 3) * amount * 1.4;
+}
+
 /** Evaluates the field at canvas coordinates u, v (0…1, v down). Writes straight-alpha sRGB r, g, b, a (0…1) into `out`. */
 export function sampleMeshField(f: PreparedMeshField, u: number, v: number, out: ArrayLike<number> & { [i: number]: number }): void {
   const s = f.settings, n = f.n;
@@ -159,14 +225,32 @@ export function sampleMeshField(f: PreparedMeshField, u: number, v: number, out:
     }
   }
   const wrap = s.edge === 'wrap', lw = f.lw;
-  let max = -Infinity;
+  let max = -Infinity, first = -1, second = -1;
   for (let i = 0; i < n; i++) {
     let dx = X - f.cx[i], dy = Y - f.cy[i];
     if (wrap) { dx -= Math.round(dx); dy -= Math.round(dy / f.H) * f.H; }
     const rx = (dx * f.cs[i] + dy * f.sn[i]) * f.ix[i], ry = (dy * f.cs[i] - dx * f.sn[i]) * f.iy[i];
     const l = logit(f, i, rx * rx + ry * ry);
     lw[i] = l;
-    if (l > max) max = l;
+    if (l > max) { second = first; first = i; max = l; }
+    else if (second < 0 || l > lw[second]) second = i;
+  }
+  if (first >= 0 && second >= 0) {
+    const boundary = f.boundaryMatrix[first * n + second];
+    const softness = boundary?.softness ?? (boundary ? 0.5 : (f.softness[first] + f.softness[second]) * 0.5);
+    if (boundary || (s.automaticBoundaries && (softness > 0 || s.blendStrength !== 1))) {
+      const width = boundary?.width ?? 1;
+      const contrast = (boundary?.contrast ?? 1) * s.blendStrength;
+      const deformation = deformBoundary(f, u, v, boundary?.deformation ?? 0);
+      const bias = (boundary?.bias ?? 0) * 2;
+      const delta = (lw[first] - lw[second] + bias + deformation) * contrast / width;
+      const t = 1 / (1 + Math.exp(-Math.max(-40, Math.min(40, delta))));
+      const shaped = shapeBoundary(t, boundary?.falloff ?? s.defaultFalloff, softness);
+      const pairMax = Math.max(lw[first], lw[second]);
+      const pairLogSum = pairMax + Math.log(Math.exp(lw[first] - pairMax) + Math.exp(lw[second] - pairMax));
+      lw[first] = pairLogSum + Math.log(Math.max(1e-12, shaped));
+      lw[second] = pairLogSum + Math.log(Math.max(1e-12, 1 - shaped));
+    }
   }
   let sum = 0, a0 = 0, a1 = 0, a2 = 0, alpha = 0, raw = 0;
   const lch = s.space === 'oklch', fade = s.edge === 'fade';

@@ -10,7 +10,7 @@ import { useStore } from '../engine/store';
 import { newProcedural, normalizeProcedural } from '../../procedural/types';
 import { normalizeInteractiveSettings, normalizeShaderLayer } from '../interactive/types';
 import { FIELD_SPACES } from '../engine/colorScience';
-import { MESH_EDGES, MESH_EDGE_INFO, MESH_FIELD_METHODS, MESH_FIELD_METHOD_INFO, normalizeMeshField } from '../engine/meshFieldSettings';
+import { MESH_EDGES, MESH_EDGE_INFO, MESH_FALLOFFS, MESH_FALLOFF_INFO, MESH_FIELD_METHODS, MESH_FIELD_METHOD_INFO, meshBoundaryKey, normalizeMeshField } from '../engine/meshFieldSettings';
 import { ColorInput, useStudio } from './ui';
 
 const PALETTES: [string, string[]][] = [
@@ -46,6 +46,11 @@ const keepPointSettings = (fresh: MeshPoint[], previous: MeshPoint[]) => fresh.m
     strength: old.strength,
     aspect: old.aspect,
     angle: old.angle,
+    falloff: old.falloff,
+    localSharpness: old.localSharpness,
+    localSoftness: old.localSoftness,
+    innerRetention: old.innerRetention,
+    falloffPower: old.falloffPower,
     locked: old.locked,
     group: old.group,
     transform: old.transform ? { ...old.transform } : undefined,
@@ -60,9 +65,16 @@ export default function MeshPanel({ layerId }: { layerId: string }) {
   const selId = useStore(store, s => s.stopId);
   const [pattern, setPattern] = useState<MeshPattern>('scatter');
   const [harmony, setHarmony] = useState<Harmony>('complementary');
+  const [boundarySelection, setBoundarySelection] = useState('');
   const imageInput = useRef<HTMLInputElement>(null);
   if (!layer || layer.type !== 'mesh') return null;
   const pts = layer.mesh.points, sel = pts.find(p => p.id === selId) ?? null, seed = layer.mesh.seed ?? 7;
+  const boundaryPairs = pts.flatMap((point, index) => pts.slice(index + 1).map((other, offset) => ({
+    key: meshBoundaryKey(point.id, other.id),
+    label: `${index + 1} ↔ ${index + offset + 2}`,
+  })));
+  const selectedBoundary = boundaryPairs.find(pair => pair.key === boundarySelection) ?? boundaryPairs[0];
+  const boundary = selectedBoundary ? layer.mesh.field.boundaryOverrides[selectedBoundary.key] : undefined;
 
   const setMesh = (fn: (m: GradientLayer['mesh']) => GradientLayer['mesh'], key?: string) => store.updateLayer(layerId, l => ({ ...l, mesh: fn(l.mesh) }), { coalesce: key });
   const proceduralEnabled = layer.shader?.procedural?.enabled === true;
@@ -111,6 +123,21 @@ export default function MeshPanel({ layerId }: { layerId: string }) {
         return { ...current, mesh: { ...current.mesh, field }, shader };
       }),
     }), { coalesce: 'mesh-field' });
+  };
+  const updateBoundary = (patch: NonNullable<GradientLayer['mesh']['field']['boundaryOverrides'][string]>) => {
+    if (!selectedBoundary) return;
+    setMeshField({
+      boundaryOverrides: {
+        ...layer.mesh.field.boundaryOverrides,
+        [selectedBoundary.key]: { ...boundary, ...patch },
+      },
+    });
+  };
+  const resetBoundary = () => {
+    if (!selectedBoundary || !boundary) return;
+    const boundaryOverrides = { ...layer.mesh.field.boundaryOverrides };
+    delete boundaryOverrides[selectedBoundary.key];
+    setMeshField({ boundaryOverrides });
   };
   const sliderGesture = { onBegin: () => store.begin(), onCommit: () => store.end() };
   const setPt = (id: string, p: Partial<MeshPoint>, key?: string) => setMesh(m => ({ ...m, points: m.points.map(x => (x.id === id ? { ...x, ...p } : x)) }), key);
@@ -176,7 +203,9 @@ export default function MeshPanel({ layerId }: { layerId: string }) {
         const old = pts[index];
         return {
           id: old?.id ?? uid('m'), ...position, color: sample(position.x, position.y),
-          alpha: 1, size: old?.size ?? 54, core: old?.core, strength: old?.strength, aspect: old?.aspect, angle: old?.angle, locked: false, group: old?.group,
+          alpha: 1, size: old?.size ?? 54, core: old?.core, strength: old?.strength, aspect: old?.aspect, angle: old?.angle,
+          falloff: old?.falloff, localSharpness: old?.localSharpness, localSoftness: old?.localSoftness,
+          innerRetention: old?.innerRetention, falloffPower: old?.falloffPower, locked: false, group: old?.group,
           transform: old?.transform ? { ...old.transform } : undefined,
           effects: old?.effects?.map(effect => ({ ...effect, params: { ...effect.params } })),
         };
@@ -216,7 +245,7 @@ export default function MeshPanel({ layerId }: { layerId: string }) {
         testId="mesh-field-enabled"
       />
       {layer.mesh.field.enabled && <>
-        <p className="hint">Uses the new 2D field renderer in the studio preview and PNG output. CSS, HTML and SVG keep the compatible radial-gradient mesh. Enabling this switches off Procedural WebGL for this layer; both settings are preserved.</p>
+        <p className="hint">Uses the 2D field renderer in preview and PNG output. Layered HTML repaints the field live with a baked fallback; CSS and SVG use a static baked image. Enabling this switches off Procedural WebGL for this layer; both settings are preserved.</p>
         <div className="field-label">Blend method</div>
         <Seg value={layer.mesh.field.method} label="Mesh-field blend method" options={MESH_FIELD_METHODS.map(id => ({ id, label: MESH_FIELD_METHOD_INFO[id].label }))} onChange={method => setMeshField({ method })} testId="mesh-field-method" />
         <p className="hint">{MESH_FIELD_METHOD_INFO[layer.mesh.field.method].hint}</p>
@@ -227,6 +256,22 @@ export default function MeshPanel({ layerId }: { layerId: string }) {
         <p className="hint">{MESH_EDGE_INFO[layer.mesh.field.edge].hint}</p>
         <ValueControl label="Spread" value={layer.mesh.field.spread} min={0.3} max={3} step={0.05} def={1} onChange={spread => setMeshField({ spread })} testId="mesh-field-spread" {...sliderGesture} />
         <ValueControl label="Sharpness" value={layer.mesh.field.sharpness} min={0} max={1} step={0.01} def={0.42} onChange={sharpness => setMeshField({ sharpness })} testId="mesh-field-sharpness" {...sliderGesture} />
+        <ValueControl label="Blend strength" value={layer.mesh.field.blendStrength} min={0.25} max={2} step={0.01} def={1} onChange={blendStrength => setMeshField({ blendStrength })} testId="mesh-field-blend-strength" {...sliderGesture} />
+        <label className="nf"><span className="nf-label">Default boundary curve</span><select className="generate-select" value={layer.mesh.field.defaultFalloff} onChange={event => setMeshField({ defaultFalloff: event.target.value as typeof layer.mesh.field.defaultFalloff })} data-testid="mesh-field-default-falloff">{MESH_FALLOFFS.map(falloff => <option key={falloff} value={falloff}>{MESH_FALLOFF_INFO[falloff]}</option>)}</select></label>
+        <Section title="Local boundaries" hint="Pair-specific controls shape only the dominant competing colours.">
+          <Switch label="Automatic local softness" checked={layer.mesh.field.automaticBoundaries} onChange={automaticBoundaries => setMeshField({ automaticBoundaries })} testId="mesh-field-auto-boundaries" />
+          {selectedBoundary ? <>
+            <label className="nf"><span className="nf-label">Point pair</span><select className="generate-select" value={selectedBoundary.key} onChange={event => setBoundarySelection(event.target.value)} aria-label="Select boundary pair">{boundaryPairs.map(pair => <option key={pair.key} value={pair.key}>{pair.label}</option>)}</select></label>
+            <p className="hint">The pair is stored by point IDs, so settings remain attached when points move.</p>
+            <ValueControl label="Transition width" value={boundary?.width ?? 1} min={0.35} max={3} step={0.01} def={1} onChange={width => updateBoundary({ width })} testId="mesh-boundary-width" {...sliderGesture} />
+            <ValueControl label="Edge softness" value={boundary?.softness ?? 0.5} min={0} max={1} step={0.01} def={0.5} onChange={softness => updateBoundary({ softness })} testId="mesh-boundary-softness" {...sliderGesture} />
+            <ValueControl label="Boundary contrast" value={boundary?.contrast ?? 1} min={0.25} max={3} step={0.01} def={1} onChange={contrast => updateBoundary({ contrast })} testId="mesh-boundary-contrast" {...sliderGesture} />
+            <label className="nf"><span className="nf-label">Boundary curve</span><select className="generate-select" value={boundary?.falloff ?? layer.mesh.field.defaultFalloff} onChange={event => updateBoundary({ falloff: event.target.value as typeof layer.mesh.field.defaultFalloff })} data-testid="mesh-boundary-falloff">{MESH_FALLOFFS.map(falloff => <option key={falloff} value={falloff}>{MESH_FALLOFF_INFO[falloff]}</option>)}</select></label>
+            <ValueControl label="Organic deformation" value={boundary?.deformation ?? 0} min={0} max={1} step={0.01} def={0} onChange={deformation => updateBoundary({ deformation })} testId="mesh-boundary-deformation" {...sliderGesture} />
+            <ValueControl label="Boundary bias" value={boundary?.bias ?? 0} min={-1} max={1} step={0.01} def={0} onChange={bias => updateBoundary({ bias })} testId="mesh-boundary-bias" {...sliderGesture} />
+            <button type="button" className="btn wide" onClick={resetBoundary} disabled={!boundary} data-testid="mesh-boundary-reset"><RotateCcw />Reset local boundary</button>
+          </> : <p className="hint">Add at least two points to configure a local boundary.</p>}
+        </Section>
         <ValueControl label="Organic warp" value={layer.mesh.field.warp} min={0} max={1} step={0.01} def={0} onChange={warp => setMeshField({ warp })} testId="mesh-field-warp" {...sliderGesture} />
         {layer.mesh.field.warp > 0 && <>
           <ValueControl label="Warp scale" value={layer.mesh.field.warpScale} min={0.5} max={8} step={0.1} def={2} onChange={warpScale => setMeshField({ warpScale })} testId="mesh-field-warp-scale" {...sliderGesture} />
@@ -254,6 +299,10 @@ export default function MeshPanel({ layerId }: { layerId: string }) {
           <ValueControl label="Field strength" value={sel.strength ?? 1} min={0} max={2} step={0.01} def={1} onChange={v => setPt(sel.id, { strength: v }, `mstrength-${sel.id}`)} testId="mesh-point-strength" {...sliderGesture} />
           <ValueControl label="Ellipse aspect" value={sel.aspect ?? 1} min={0.25} max={4} step={0.01} def={1} onChange={v => setPt(sel.id, { aspect: v }, `maspect-${sel.id}`)} testId="mesh-point-aspect" {...sliderGesture} />
           <ValueControl label="Ellipse angle" value={sel.angle ?? 0} min={-180} max={180} step={1} unit="°" def={0} onChange={v => setPt(sel.id, { angle: v }, `mangle-${sel.id}`)} testId="mesh-point-angle" {...sliderGesture} />
+          <label className="nf"><span className="nf-label">Point falloff</span><select className="generate-select" value={sel.falloff ?? ''} onChange={event => setPt(sel.id, { falloff: event.target.value ? event.target.value as typeof layer.mesh.field.defaultFalloff : undefined })} data-testid="mesh-point-field-falloff"><option value="">Use blend method</option>{MESH_FALLOFFS.map(falloff => <option key={falloff} value={falloff}>{MESH_FALLOFF_INFO[falloff]}</option>)}</select></label>
+          <ValueControl label="Local sharpness" value={sel.localSharpness ?? layer.mesh.field.sharpness} min={0} max={1} step={0.01} def={layer.mesh.field.sharpness} onChange={localSharpness => setPt(sel.id, { localSharpness }, `mlsharp-${sel.id}`)} testId="mesh-point-local-sharpness" {...sliderGesture} />
+          <ValueControl label="Local softness" value={sel.localSoftness ?? 0} min={0} max={1} step={0.01} def={0} onChange={localSoftness => setPt(sel.id, { localSoftness }, `mlsoft-${sel.id}`)} testId="mesh-point-local-softness" {...sliderGesture} />
+          <ValueControl label="Inner colour retention" value={sel.innerRetention ?? sel.core ?? layer.mesh.core} min={0} max={100} unit="%" def={layer.mesh.core} onChange={innerRetention => setPt(sel.id, { innerRetention }, `minner-${sel.id}`)} testId="mesh-point-inner-retention" {...sliderGesture} />
         </Section>}
         <div className="gs-btnrow"><button type="button" className="btn" onClick={() => setPt(sel.id, { locked: !sel.locked })} aria-pressed={!!sel.locked} data-testid="mesh-lock">{sel.locked ? <Unlock /> : <Lock />}{sel.locked ? 'Unlock point' : 'Lock point'}</button><button type="button" className="btn" onClick={dup}><Copy />Duplicate</button><button type="button" className="btn danger" onClick={remove} data-testid="mesh-delete"><Trash2 />Delete</button></div>
         <Section title="Point transform" hint="Adjust this point without changing the rest of the mesh">

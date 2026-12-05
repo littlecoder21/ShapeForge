@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent } from 'react';
-import { Columns2, Maximize, Minus, Pause, Play, Plus, RotateCcw } from 'lucide-react';
+import { Hand, Maximize, Minus, Pause, Play, Plus, RotateCcw } from 'lucide-react';
 import { clampViewport, fitViewport, fitZoom, nextStop, pinchViewport, screenToCanvas, zoomAt, type V2, type Viewport } from '../../lib/shape/viewport';
 import { dragHandle, layerOverlay, type Handle } from '../engine/handles';
 import { apply as applyMat, invert, layerMatrix } from '../engine/geom';
@@ -8,11 +8,10 @@ import { htReadout } from '../halftone/handles';
 import { colorAtPos } from '../engine/ramp';
 import { rgbToHex } from '../engine/color';
 import { previewDurationMs } from '../engine/animation';
-import { outputOf, type GradientLayer, type GradientProject } from '../engine/model';
+import { outputOf, type GradientLayer } from '../engine/model';
 import { useStore, type StudioStore } from '../engine/store';
 import { CHECKER } from './ui';
 import LayeredArt from './LayeredArt';
-import { DirectionAwareRange } from '../../shared/controls';
 import { normalizeInteractiveSettings } from '../interactive/types';
 import { getPointerHub } from '../../interactive/core/gpu/PointerHub';
 
@@ -51,10 +50,8 @@ function PreviewStage({ store, mode, playing, onTogglePlay, onPlaybackComplete }
   const vpRef = useRef<Viewport>({ x: 0, y: 0, zoom: 1 }), sizeRef = useRef({ w: 0, h: 0 }), fitRef = useRef(1), userMoved = useRef(false);
   const pointers = useRef(new Map<number, V2 & { type: string }>()), gest = useRef<G>({ t: 'idle' }), raf = useRef(0), anim = useRef(0);
   const [pct, setPct] = useState(100);
-  const [beforeProject, setBeforeProject] = useState<GradientProject | null>(null);
-  const shaderInputActive = shaderEnabled && project.shader?.renderBackend !== 'css' && project.layers.some(item => item.visible && item.shader?.enabled) && !beforeProject;
+  const shaderInputActive = shaderEnabled && project.shader?.renderBackend !== 'css' && project.layers.some(item => item.visible && item.shader?.enabled);
   const [shaderPointerInput, setShaderPointerInput] = useState(false);
-  const [compareSplit, setCompareSplit] = useState(50);
   const [playEpoch, setPlayEpoch] = useState(0);
   const [finished, setFinished] = useState(false);
   const completed = useRef(false);
@@ -260,17 +257,7 @@ function PreviewStage({ store, mode, playing, onTogglePlay, onPlaybackComplete }
   return <div className={`gs-stage${shaderInputActive ? ' gs-stage-shader' : ''}`} ref={wrapRef} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onCancel} onPointerLeave={onPointerLeave} onContextMenu={e => e.preventDefault()} data-testid="gs-stage">
     <div className="gs-world" ref={worldRef} style={{ width: viewW, height: viewH }}>
       <div className="gs-checker" style={{ background: CHECKER }} />
-      {beforeProject ? <>
-        <div className="gs-compare-half" style={{ clipPath: `inset(0 ${100 - compareSplit}% 0 0)` }}>
-          <LayeredArt project={beforeProject} rootClass="gs-before-art" testId="gs-before-art" />
-        </div>
-        <div className="gs-compare-half" style={{ clipPath: `inset(0 0 0 ${compareSplit}%)` }}>
-          <LayeredArt key={playEpoch} project={project} rootClass="gs-after-art" playing={playing || finished} className={finished ? 'gs-finished' : ''} testId="gs-after-art" />
-        </div>
-        <div className="gs-compare-divider" style={{ left: `${compareSplit}%` }}><span>Before</span><span>After</span></div>
-      </> : <>
-        <LayeredArt key={playEpoch} project={project} rootClass="gs-art" playing={playing || finished} interactiveShaders={shaderInputActive && shaderPointerInput} className={finished ? 'gs-finished' : ''} testId="gs-art" />
-      </>}
+      <LayeredArt key={playEpoch} project={project} rootClass="gs-art" playing={playing || finished} interactiveShaders={shaderInputActive && shaderPointerInput} className={finished ? 'gs-finished' : ''} testId="gs-art" />
       <svg className="gs-overlay" width={viewW} height={viewH} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none">
         {overlay && <>
           <g transform={`matrix(${overlay.matrix.join(' ')})`}>
@@ -298,30 +285,32 @@ function PreviewStage({ store, mode, playing, onTogglePlay, onPlaybackComplete }
         <button type="button" onClick={() => zoomBy(1)} aria-label="Zoom in" data-testid="gs-zoom-in"><Plus /></button>
         <button type="button" className="fit" onClick={() => fit(true)} aria-label="Fit to screen" data-testid="gs-zoom-fit"><Maximize /><span>Fit</span></button>
       </div>
-      {shaderInputActive && <button
-        type="button"
-        className={`gs-play-btn gs-shader-input-btn ${shaderPointerInput ? 'on' : ''}`}
-        onClick={() => setShaderPointerInput(active => !active)}
-        aria-pressed={shaderPointerInput}
-        aria-label={shaderPointerInput ? 'Switch to editing shader layer controls' : 'Enable touch shader interaction'}
-        title={shaderPointerInput ? 'Mouse and touch interaction are active · click to edit stops and shape' : 'Mouse hover interacts automatically; click to enable touch interaction'}
-        data-testid="gs-shader-input-mode"
-      >{shaderPointerInput ? 'Edit layer' : 'Touch mode'}</button>}
-      <button type="button" className={`gs-play-btn ${playing ? 'on' : ''}`} onClick={() => {
-        if (!playing && completed.current) {
+      <div className="gs-hud-controls" role="group" aria-label="Preview controls">
+        <button
+          type="button"
+          className={`gs-play-btn gs-shader-input-btn ${shaderPointerInput && shaderInputActive ? 'on' : ''}`}
+          disabled={!shaderInputActive}
+          onClick={() => setShaderPointerInput(active => !active)}
+          aria-pressed={shaderInputActive && shaderPointerInput}
+          aria-label={shaderInputActive
+            ? shaderPointerInput ? 'Switch to editing shader layer controls' : 'Enable touch shader interaction'
+            : 'Touch shader interaction unavailable'}
+          data-testid="gs-shader-input-mode"
+        ><Hand aria-hidden="true" /></button>
+        <button type="button" className={`gs-play-btn ${playing ? 'on' : ''}`} onClick={() => {
+          if (!playing && completed.current) {
+            completed.current = false;
+            setFinished(false);
+            setPlayEpoch(epoch => epoch + 1);
+          }
+          onTogglePlay();
+        }} aria-pressed={playing} aria-label={playing ? 'Pause animation preview' : 'Play animation preview'} data-testid="gs-play">{playing ? <Pause /> : <Play />}</button>
+        <button type="button" className="gs-play-btn" onClick={() => {
           completed.current = false;
           setFinished(false);
           setPlayEpoch(epoch => epoch + 1);
-        }
-        onTogglePlay();
-      }} aria-pressed={playing} aria-label={playing ? 'Pause animation preview' : 'Play animation preview'} data-testid="gs-play">{playing ? <Pause /> : <Play />}</button>
-      <button type="button" className="gs-play-btn" onClick={() => {
-        completed.current = false;
-        setFinished(false);
-        setPlayEpoch(epoch => epoch + 1);
-      }} aria-label="Reset animation preview" data-testid="gs-animation-reset"><RotateCcw /></button>
-      <button type="button" className={`gs-play-btn ${beforeProject ? 'on' : ''}`} onClick={() => setBeforeProject(beforeProject ? null : store.snapshot())} aria-pressed={!!beforeProject} aria-label={beforeProject ? 'Close before and after comparison' : 'Capture current preview for comparison'} data-testid="gs-compare"><Columns2 />{beforeProject && <span>Compare</span>}</button>
-      {beforeProject && <label className="gs-compare-slider"><span>Split</span><DirectionAwareRange min="10" max="90" value={compareSplit} onValueChange={value => setCompareSplit(Number(value))} aria-label="Before and after split" data-testid="gs-compare-split" /></label>}
+        }} aria-label="Reset animation preview" data-testid="gs-animation-reset"><RotateCcw /></button>
+      </div>
     </div>
   </div>;
 }

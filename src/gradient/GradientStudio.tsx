@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ChevronDown, ChevronUp, Code2, Frame, Image as ImageIcon, Redo2, Settings2, Undo2, Video, Wand2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { ArrowLeft, ChevronDown, ChevronUp, Code2, Image as ImageIcon, Redo2, Settings2, Undo2, Video, Wand2 } from 'lucide-react';
 import { useMedia } from '../shared/useMedia';
 import AnimationPanel from './components/AnimationPanel';
 import ApplySheet, { type ApplyOptions } from './components/ApplySheet';
@@ -54,7 +54,7 @@ export default function GradientStudio({ onClose, initial, shapeName, hasPaint =
   const [store] = useState(() => createStudioStore(initial ? normalizeProject(JSON.parse(JSON.stringify(initial))) : loadProject()));
   const wide = useMedia('(min-width: 1000px)');
   const [tab, setTab] = useState<Tab>('presets');
-  const [dockOpen, setDockOpen] = useState(true), [dockTall, setDockTall] = useState(false);
+  const [dockOpen, setDockOpen] = useState(true), [dockHeight, setDockHeight] = useState<number | null>(null);
   const [sheet, setSheet] = useState<Sheet | null>(null), [fmt, setFmt] = useState<Fmt>('css');
   const [playing, setPlaying] = useState(false);
   const [menu, setMenu] = useState<'project' | 'apply' | null>(null);
@@ -63,11 +63,41 @@ export default function GradientStudio({ onClose, initial, shapeName, hasPaint =
   const [netLayers, setNetLayers] = useState(false);
   const [toast, setToast] = useState('');
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dockRef = useRef<HTMLDivElement>(null);
+  const dockResize = useRef<{ pointerId: number; y: number; height: number } | null>(null);
 
   const announce = useCallback((m: string) => { setToast(m); if (timer.current) clearTimeout(timer.current); timer.current = setTimeout(() => setToast(''), 2200); }, []);
   const stopPlayback = useCallback(() => setPlaying(false), []);
   const ctx = useMemo(() => ({ store, announce }), [store, announce]);
   const toggleSheet = (next: Sheet) => setSheet(current => current === next ? null : next);
+  const clampDockHeight = (height: number) => {
+    const min = 120;
+    const max = Math.max(min, Math.min(window.innerHeight * 0.75, window.innerHeight - 320));
+    return Math.round(Math.max(min, Math.min(max, height)));
+  };
+  const startDockResize = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const height = dockRef.current?.getBoundingClientRect().height ?? 260;
+    dockResize.current = {
+      pointerId: event.pointerId,
+      y: event.clientY,
+      height,
+    };
+    setDockHeight(height);
+  };
+  const moveDockResize = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = dockResize.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    setDockHeight(clampDockHeight(drag.height + drag.y - event.clientY));
+  };
+  const endDockResize = () => { dockResize.current = null; };
+  const keyDockResize = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    const current = dockHeight ?? dockRef.current?.getBoundingClientRect().height ?? 260;
+    setDockHeight(clampDockHeight(current + (event.key === 'ArrowUp' ? 24 : -24)));
+  };
   /** Header switch: swap the main preview (and the right-hand tools) between the studio and the grid mesh editor. Nothing is converted or moved. */
   const toggleGrid = () => {
     const on = !netUi.get().grid;
@@ -96,7 +126,7 @@ export default function GradientStudio({ onClose, initial, shapeName, hasPaint =
   }, [store, menu, sheet]);
 
   const body = (t: Tab) => {
-    if (t === 'presets') return <PresetsPanel onApplied={() => { if (!wide) setDockTall(false); }} />;
+    if (t === 'presets') return <PresetsPanel onApplied={() => { if (!wide) setDockHeight(null); }} />;
     if (t === 'scenes') return <ScenesPanel />;
     if (t === 'halftone') return <HalftonePanel layerId={layerId} />;
     if (t === 'shader') return <InteractivePanel layerId={layerId} />;
@@ -172,9 +202,11 @@ export default function GradientStudio({ onClose, initial, shapeName, hasPaint =
               extra={<button type="button" role="tab" aria-selected={netLayers} className={`ptab ${netLayers ? 'active' : ''}`} onClick={() => { setNetLayers(true); setDockOpen(true); }} data-testid="ns-tab-layers">Layers</button>} />
             : tabBar('gs-tabs')}
             <button type="button" className="icon-btn" onClick={() => setDockOpen(!dockOpen)} aria-label={dockOpen ? 'Collapse panel' : 'Expand panel'} data-testid="gs-dock-toggle">{dockOpen ? <ChevronDown /> : <ChevronUp />}</button>
-            {dockOpen && <button type="button" className="icon-btn" onClick={() => setDockTall(!dockTall)} aria-label="Resize panel" data-testid="gs-dock-size"><Frame /></button>}
+            {dockOpen && <button type="button" className="gs-dock-resize" aria-label="Resize tools panel. Drag or use the arrow keys." aria-controls="gs-dock" onPointerDown={startDockResize} onPointerMove={moveDockResize} onPointerUp={endDockResize} onPointerCancel={endDockResize} onLostPointerCapture={endDockResize} onKeyDown={keyDockResize} data-testid="gs-dock-resize" />}
           </div>
-          {dockOpen && <div className={`gs-dock ${dockTall ? 'tall' : ''}`} data-testid="gs-dock">{grid ? (netLayers ? <LayersPanel /> : <NetBody />) : body(activeTab)}</div>}
+          {dockOpen && <div ref={dockRef} id="gs-dock" className="gs-dock" style={dockHeight === null ? undefined : { height: dockHeight }} data-testid="gs-dock">
+            {grid ? (netLayers ? <LayersPanel /> : <NetBody />) : body(activeTab)}
+          </div>}
         </div>
         {outbar}
         {sheet && <section className="gs-outsheet" aria-label={SHEET_TITLE[sheet]}><div className="gs-sheet-grab" onClick={() => setSheet(null)} />{sheetBody}</section>}

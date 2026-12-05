@@ -1,7 +1,7 @@
 import { clamp } from './color';
 import { TEXTURE_DEFAULTS, normalizeTexture, type TextureParams } from './textureControls';
 import { DEFAULT_INTERACTIVE_SETTINGS, DEFAULT_SHADER_LAYER, normalizeInteractiveSettings, normalizeShaderLayer, type InteractiveSettings, type ShaderLayerConfig } from '../interactive/types';
-import { DEFAULT_MESH_FIELD, normalizeMeshField, normalizePointField, type MeshFieldSettings } from './meshFieldSettings';
+import { DEFAULT_MESH_FIELD, normalizeMeshField, normalizePointField, type MeshFieldSettings, type MeshPointField } from './meshFieldSettings';
 import { cloneLayerWithFreshIds, normalizeDoc } from '../halftone/defaults';
 import type { HalftoneDoc } from '../halftone/types';
 import { isEasing, isFalloff, type EasingName, type FalloffKind } from './transitions';
@@ -116,6 +116,7 @@ export interface MeshPoint {
   id: string; x: number; y: number; color: string; alpha: number; size: number;
   core?: number; locked?: boolean; group?: string; transform?: Transform; effects?: EffectInstance[];
   strength?: number; aspect?: number; angle?: number;
+  falloff?: MeshPointField['falloff']; localSharpness?: number; localSoftness?: number; innerRetention?: number; falloffPower?: number;
 }
 export interface MeshData {
   points: MeshPoint[];
