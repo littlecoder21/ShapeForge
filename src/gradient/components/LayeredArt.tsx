@@ -73,7 +73,7 @@ function LayeredArt({ project: source, rootClass, playing = false, interactiveSh
         animationKey={`${rootClass}-${stableNames.cls(l)}`}
         animationScale={1 + 2 * bleedOf(l, project.canvas)}
       />}
-      {net && <NetLiveCanvas net={l.net!} canvas={project.canvas} bleed={bleedOf(l, project.canvas)} playing={playing} testId={`gs-net-${l.id}`} />}
+      {net && <NetLiveCanvas net={l.net!} canvas={project.canvas} bleed={bleedOf(l, project.canvas)} playing={playing} animation={l.anim} testId={`gs-net-${l.id}`} />}
       {halftone && <HalftoneCanvas doc={l.halftone!} canvas={project.canvas} bleed={bleedOf(l, project.canvas)} playing={playing} testId={`gs-halftone-${l.id}`} sourceRaster={halftoneSources.get(l.id)} sourceKey={halftoneSources.get(l.id)?.key} trailFxRuntimeRef={trailFxRuntimeRef} />}
       {l.text
         ? <span className="g-text">{l.text.content}</span>

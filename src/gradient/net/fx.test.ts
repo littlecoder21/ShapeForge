@@ -262,6 +262,24 @@ test('copy and paste move effect amounts only when the Effects group is chosen',
   assert.deepEqual(pasteNodeSettings(onlyFx, [b], empty, ['color']).nodes[b].fx, { grain: 0.5, glow: 0.2 }, 'unless Effects is left out');
 });
 
+test('copy and paste includes per-node distribution settings in the Flow group', () => {
+  const base = plain(3, 3, (r, c) => ['#ff0000', '#00ff00', '#0000ff'][c]), [a, b] = [keyAt(base, 0, 0), keyAt(base, 1, 1)];
+  base.nodes[a].softness = 0.8;
+  base.nodes[a].spread = 1.6;
+  base.nodes[a].falloff = 'gaussian';
+  base.nodes[a].customFalloff = 2;
+  base.nodes[a].boundarySharpness = 0.2;
+  base.nodes[a].stretch = 1.7;
+  const clip = copyNodeSettings(base, a)!;
+  const out = pasteNodeSettings(base, [b], clip, ['colorFlow']);
+  assert.equal(out.nodes[b].softness, 0.8);
+  assert.equal(out.nodes[b].spread, 1.6);
+  assert.equal(out.nodes[b].falloff, 'gaussian');
+  assert.equal(out.nodes[b].customFalloff, 2);
+  assert.equal(out.nodes[b].boundarySharpness, 0.2);
+  assert.equal(out.nodes[b].stretch, 1.7);
+});
+
 /* ───────── cell grain ───────── */
 
 test('grain set on a cell bleeds softly into its neighbours instead of stopping at the cell outline', () => {

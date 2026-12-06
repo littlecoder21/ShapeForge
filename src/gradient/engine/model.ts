@@ -105,7 +105,8 @@ export const DEFAULT_TEXT: TextLayerData = {
   letterSpacing: 0, lineHeight: 1.1, align: 'center', verticalAlign: 'middle', mergeStyle: 'none', depth: 4,
 };
 
-export type AnimProp = 'x' | 'y' | 'scale' | 'rotate' | 'opacity' | 'angle' | 'hue' | 'stopPos' | 'stopColor' | 'meshX' | 'meshY';
+export type AnimProp = 'x' | 'y' | 'scale' | 'rotate' | 'opacity' | 'angle' | 'hue' | 'stopPos' | 'stopColor' | 'meshX' | 'meshY'
+  | 'netNodeX' | 'netNodeY' | 'netSoftness' | 'netSpread' | 'netDominance' | 'netStretch' | 'netBoundary';
 /** `stopId` doubles as the mesh-point id for meshX / meshY tracks. */
 export type AnimDirection = 'normal' | 'reverse' | 'alternate' | 'alternate-reverse';
 export interface AnimTrack { id: string; prop: AnimProp; from: number | string; to: number | string; stopId?: string; duration?: number; direction?: AnimDirection }

@@ -43,6 +43,18 @@ export const NODE_FX_INFO: Readonly<Record<NodeFxKey, { label: string; hint: str
   glow: { label: 'Glow', hint: 'A soft bloom of the bright parts of this colour into its surroundings.' },
 };
 
+export const NET_FALLOFFS = ['linear', 'smoothstep', 'smootherstep', 'ease-in', 'ease-out', 'gaussian', 'custom'] as const;
+export type NetFalloff = (typeof NET_FALLOFFS)[number];
+export const NET_FALLOFF_INFO: Readonly<Record<NetFalloff, { label: string; hint: string }>> = {
+  linear: { label: 'Linear', hint: 'A constant, evenly decreasing influence from the node.' },
+  smoothstep: { label: 'Smoothstep', hint: 'A natural blend with gentle acceleration and deceleration.' },
+  smootherstep: { label: 'Smootherstep', hint: 'An especially soft transition with minimal edge contrast.' },
+  'ease-in': { label: 'Ease In', hint: 'Keeps influence near the node, then reduces it farther away.' },
+  'ease-out': { label: 'Ease Out', hint: 'Carries influence farther, then settles smoothly near the edge.' },
+  gaussian: { label: 'Gaussian-like', hint: 'Broad, organic diffusion with a focused node centre.' },
+  custom: { label: 'Custom', hint: 'Uses the custom falloff exponent to shape the transition.' },
+};
+
 export interface NetNode {
   x: number; y: number;
   color: string; alpha: number;
@@ -59,6 +71,18 @@ export interface NetNode {
   dominance?: number;
   /** handle length multiplier 0…2 (1) */
   tension?: number;
+  /** node-specific colour distribution, 0…1 (0.5 = balanced) */
+  softness?: number;
+  /** node-specific colour reach, 0…2 (1 = default) */
+  spread?: number;
+  /** node-specific influence falloff profile */
+  falloff?: NetFalloff;
+  /** custom falloff exponent, 0.25…4 (1) */
+  customFalloff?: number;
+  /** transition boundary crispness, 0…1 (0.5 = natural) */
+  boundarySharpness?: number;
+  /** geometry-aware colour stretch, 0…2 (1 = default) */
+  stretch?: number;
   locked?: boolean; hidden?: boolean; label?: string;
 }
 

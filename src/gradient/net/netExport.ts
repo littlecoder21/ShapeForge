@@ -5,6 +5,7 @@ import netRuntimeSource from './netRuntime.js?raw';
 import type { NetExportConfig } from './netRuntimeEntry';
 import { normalizeNet } from './normalize';
 import type { NetEffect, NetMesh } from './types';
+import type { LayerAnimation } from '../engine/model';
 
 /* ═══════════ Grid mesh in exported code ═══════════
  * Two ways to carry a grid mesh into layered / website / section code (Output settings → "Grid mesh in code"):
@@ -26,15 +27,15 @@ export const withBakedGridMesh = <T extends { output?: GradientProject['output']
 
 /** What the page script needs to paint one mesh: the mesh itself (normalised, so it is identical to what the studio renders) plus the
  *  canvas filters of its region / cell effects, resolved here because an exported page has no effect registry. */
-export function netExportConfig(net: NetMesh, canvas: { w: number; h: number }): NetExportConfig {
+export function netExportConfig(net: NetMesh, canvas: { w: number; h: number }, animation?: LayerAnimation): NetExportConfig {
   const clean = normalizeNet(JSON.parse(JSON.stringify(net))) ?? (JSON.parse(JSON.stringify(net)) as NetMesh);
   const resolve = (list?: NetEffect[]) => list?.forEach(effect => { const filter = canvasFilterTemplate(effect); if (filter) effect.filter = filter; });
   clean.regions.forEach(region => resolve(region.effects));
   Object.values(clean.cells ?? {}).forEach(cell => resolve(cell.effects));
-  return { net: clean, w: canvas.w, h: canvas.h };
+  return { net: clean, w: canvas.w, h: canvas.h, animation };
 }
 
-export const netConfigJson = (layer: GradientLayer, canvas: { w: number; h: number }): string => JSON.stringify(netExportConfig(layer.net!, canvas));
+export const netConfigJson = (layer: GradientLayer, canvas: { w: number; h: number }): string => JSON.stringify(netExportConfig(layer.net!, canvas, layer.anim));
 
 const attributeEscape = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 

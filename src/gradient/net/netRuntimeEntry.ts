@@ -2,6 +2,8 @@ import { isAnimated } from './deform';
 import { applyLocalEffectsWith, hasLocalEffects, scaleFilterLengths } from './localEffects';
 import { renderNetPixels } from './raster';
 import type { NetEffect, NetMesh } from './types';
+import type { LayerAnimation } from '../engine/model';
+import { animateNet, hasNetAnimation } from './animation';
 
 /* ═══════════ Page runtime of an exported grid mesh ═══════════
  * Entry point of the script that "Code" exports carry (the other choice is a baked image). It is bundled together with the studio's own
@@ -24,6 +26,8 @@ export interface NetExportConfig {
   maxPx?: number;
   /** false keeps an animated mesh still */
   animate?: boolean;
+  /** property-level node motion from the layer animation panel */
+  animation?: LayerAnimation;
 }
 
 export interface MountOptions {
@@ -32,7 +36,7 @@ export interface MountOptions {
 }
 
 interface FrameJob { type: 'frame'; id: number; w: number; h: number; time: number }
-interface InitJob { type: 'init'; net: NetMesh }
+interface InitJob { type: 'init'; net: NetMesh; animation?: LayerAnimation }
 type WorkerJob = FrameJob | InitJob;
 interface FrameResult { id: number; w: number; h: number; pixels?: ArrayBuffer; error?: string }
 
@@ -62,7 +66,8 @@ function paintPixels(el: HTMLCanvasElement, data: Uint8ClampedArray, w: number, 
 
 /** The full-quality still, the same picture the studio and the PNG export show. */
 export function paintStill(el: HTMLCanvasElement, cfg: NetExportConfig, w: number, h: number): void {
-  const { data, scene } = renderNetPixels(cfg.net, w, h, { quality: 'full' });
+  const stillNet = animateNet(cfg.net, 0, cfg.animation);
+  const { data, scene } = renderNetPixels(stillNet, w, h, { quality: 'full' });
   const ctx = paintPixels(el, data, w, h);
   if (ctx && hasLocalEffects(cfg.net)) applyLocalEffectsWith(ctx, cfg.net, scene, w, h, w / Math.max(1, cfg.w), filterOf);
 }
@@ -88,7 +93,7 @@ function mountOne(el: HTMLCanvasElement, options: MountOptions): void {
   mounted.add(el);
 
   const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const animated = cfg.animate !== false && !reduced && isAnimated(cfg.net.deform);
+  const animated = cfg.animate !== false && !reduced && (isAnimated(cfg.net.deform) || hasNetAnimation(cfg.animation));
   const dpr = () => Math.min(window.devicePixelRatio || 1, 2);
   // the size on screen (transforms such as the scaled stage included), in 8 px steps so a 1 px wobble never repaints
   const sizeFor = (budget: number): [number, number] | null => {
@@ -124,7 +129,7 @@ function mountOne(el: HTMLCanvasElement, options: MountOptions): void {
       return;
     }
     const started = performance.now();
-    try { frame(renderNetPixels(cfg.net, s[0], s[1], { quality: 'draft', time }).data, s[0], s[1]); }
+    try { frame(renderNetPixels(animateNet(cfg.net, time, cfg.animation), s[0], s[1], { quality: 'draft', time }).data, s[0], s[1]); }
     catch (error) { console.error('Grid mesh could not be painted', error); stop(); return; }
     // a slow frame gets a rest, so the page itself stays responsive on weak devices
     restUntil = now + Math.min(300, (performance.now() - started) * 1.2);
@@ -143,7 +148,7 @@ function mountOne(el: HTMLCanvasElement, options: MountOptions): void {
       };
       // a blocked or failing worker (strict CSP, file:// quirks) hands the work back to the main thread
       worker.onerror = () => { if (worker) { worker.terminate(); worker = null; } busy = false; };
-      worker.postMessage({ type: 'init', net: cfg.net } satisfies InitJob);
+      worker.postMessage({ type: 'init', net: cfg.net, animation: cfg.animation } satisfies InitJob);
     }
     running = true;
     raf = requestAnimationFrame(step);
@@ -169,12 +174,13 @@ export function mountNetMeshes(root: ParentNode = document, options: MountOption
 /** Worker side: keeps the mesh it was given and answers each frame request with RGBA bytes (transferred, not copied). */
 export function serve(scope: { onmessage: ((event: { data: WorkerJob }) => void) | null; postMessage(message: unknown, transfer?: Transferable[]): void }): void {
   let net: NetMesh | null = null;
+  let animation: LayerAnimation | undefined;
   scope.onmessage = event => {
     const job = event.data;
-    if (job.type === 'init') { net = job.net; return; }
+    if (job.type === 'init') { net = job.net; animation = job.animation; return; }
     if (!net) return;
     try {
-      const { data } = renderNetPixels(net, job.w, job.h, { quality: 'draft', time: job.time });
+      const { data } = renderNetPixels(animateNet(net, job.time, animation), job.w, job.h, { quality: 'draft', time: job.time });
       const pixels = data.buffer as ArrayBuffer;
       scope.postMessage({ id: job.id, w: job.w, h: job.h, pixels } satisfies FrameResult, [pixels]);
     } catch (error) {

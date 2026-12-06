@@ -16,6 +16,16 @@ import { HANDLE_DIRS, OPPOSITE, type Frame, type HandleDir, type HandleMode, typ
 
 const PAIRS: readonly (readonly [HandleDir, HandleDir])[] = [['l', 'r'], ['t', 'b']];
 const clampVec = (v: Vec2): Vec2 => ({ x: r3(clamp(v.x, NET_LIMITS.handle[0], NET_LIMITS.handle[1])), y: r3(clamp(v.y, NET_LIMITS.handle[0], NET_LIMITS.handle[1])) });
+/** Handles stay outside the node marker instead of collapsing onto its centre. This is in output px so the visible gap stays
+ *  consistent across desktop, touch and different canvas sizes. */
+export const MIN_HANDLE_PX = 8;
+const CARDINAL: Readonly<Record<HandleDir, Vec2>> = { t: { x: 0, y: -1 }, r: { x: 1, y: 0 }, b: { x: 0, y: 1 }, l: { x: -1, y: 0 } };
+const safeHandlePx = (v: Vec2, dir: HandleDir): Vec2 => {
+  const l = len(v);
+  if (l >= MIN_HANDLE_PX) return v;
+  const d = l > 1e-9 ? unit(v) : CARDINAL[dir];
+  return scale(d, MIN_HANDLE_PX);
+};
 
 /** Stores the node's computed (auto) handles so it can switch to a manual mode without its curves moving. */
 export function bakeAutoNode(n: NetMesh, f: Frame, key: string, mode: HandleMode = 'aligned'): void {
@@ -46,6 +56,13 @@ export function storeHandle(n: NetMesh, node: NetNode, d: HandleDir, effPx: Vec2
 
 /** Enforces the node's mode on its handle pairs. `driver` keeps its vector; the other handle of the pair follows it. */
 export function constrainNode(node: NetNode, f: Frame, driver?: HandleDir): void {
+  if (node.mode === 'independent') {
+    for (const d of HANDLE_DIRS) {
+      const v = pctToPx(node.h[d], f), safe = safeHandlePx(v, d);
+      node.h[d] = clampVec(pxToPct(safe, f));
+    }
+    return;
+  }
   if (node.mode !== 'aligned' && node.mode !== 'symmetric') return;
   for (const [a, b] of PAIRS) {
     const va = pctToPx(node.h[a], f), vb = pctToPx(node.h[b], f), la = len(va), lb = len(vb);
@@ -59,6 +76,8 @@ export function constrainNode(node: NetNode, f: Frame, driver?: HandleDir): void
       if (node.mode === 'symmetric') lenA = lenB = (la + lb) / 2;
     }
     if (len(dir) < 1e-9) continue;
+    lenA = Math.max(MIN_HANDLE_PX, lenA);
+    lenB = Math.max(MIN_HANDLE_PX, lenB);
     node.h[a] = clampVec(pxToPct(scale(dir, lenA), f));
     node.h[b] = clampVec(pxToPct(scale(dir, -lenB), f));
   }
@@ -85,7 +104,7 @@ export function dragHandle(net: NetMesh, f: Frame, key: string, dir: HandleDir, 
   const n: NetMesh = { ...net, nodes: { ...net.nodes, [key]: node } };
   if (node.mode === 'auto') bakeAutoNode(n, f, key, 'aligned');
   const g = resolveGrid(n, f), origin = g.P[at.r * g.nc + at.c];
-  storeHandle(n, node, dir, sub(targetPx, origin), f);
+  storeHandle(n, node, dir, safeHandlePx(sub(targetPx, origin), dir), f);
   if (node.off) { node.off = node.off.filter(d => d !== dir); if (!node.off.length) delete node.off; }
   constrainNode(node, f, dir);
   return n;
@@ -119,7 +138,9 @@ export function retractHandles(net: NetMesh, f: Frame, keys: string[]): NetMesh 
     const node = n.nodes[key];
     if (!node || node.locked) continue;
     if (node.mode === 'auto') bakeAutoNode(n, f, key, 'independent');
-    for (const d of HANDLE_DIRS) node.h[d] = { x: 0, y: 0 };
+    for (const d of HANDLE_DIRS) node.h[d] = clampVec(pxToPct(CARDINAL[d].x === 0
+      ? { x: 0, y: CARDINAL[d].y * MIN_HANDLE_PX }
+      : { x: CARDINAL[d].x * MIN_HANDLE_PX, y: 0 }, f));
   }
   return n;
 }

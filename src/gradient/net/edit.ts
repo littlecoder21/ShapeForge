@@ -37,7 +37,7 @@ export function setNodePositions(net: NetMesh, pos: Record<string, { x: number; 
   return n;
 }
 
-export type NodePatch = Partial<Pick<NetNode, 'color' | 'alpha' | 'influence' | 'dominance' | 'tension' | 'locked' | 'hidden' | 'label'>>;
+export type NodePatch = Partial<Pick<NetNode, 'color' | 'alpha' | 'influence' | 'dominance' | 'tension' | 'softness' | 'spread' | 'falloff' | 'customFalloff' | 'boundarySharpness' | 'stretch' | 'locked' | 'hidden' | 'label'>>;
 export function patchNodes(net: NetMesh, keys: Iterable<string>, patch: NodePatch): NetMesh {
   const n = cloneNet(net);
   for (const k of keys) {
@@ -46,7 +46,10 @@ export function patchNodes(net: NetMesh, keys: Iterable<string>, patch: NodePatc
     // lock state itself must stay editable on a locked node; everything else is protected
     if (node.locked && !('locked' in patch)) continue;
     for (const [f, v] of Object.entries(patch) as [keyof NodePatch, unknown][]) {
-      if (v === undefined || v === false || (v === '' && f === 'label') || ((f === 'influence' || f === 'dominance' || f === 'tension') && v === 1)) delete (node as unknown as Record<string, unknown>)[f];
+      if (v === undefined || v === false || (v === '' && f === 'label') ||
+        ((f === 'influence' || f === 'dominance' || f === 'tension' || f === 'spread' || f === 'stretch' || f === 'customFalloff') && v === 1) ||
+        ((f === 'softness' || f === 'boundarySharpness') && v === 0.5) ||
+        (f === 'falloff' && v === 'smoothstep')) delete (node as unknown as Record<string, unknown>)[f];
       else (node as unknown as Record<string, unknown>)[f] = v;
     }
     if (node.alpha === undefined) node.alpha = 1;
@@ -109,10 +112,10 @@ export function transformNodes(net: NetMesh, keys: string[], o: { sx?: number; s
 /* ───────── copy / paste node settings ───────── */
 export const SETTING_GROUPS = ['color', 'handles', 'colorFlow', 'effects'] as const;
 export type SettingGroup = (typeof SETTING_GROUPS)[number];
-export interface NodeClipboard { color: string; alpha: number; mode: NetNode['mode']; h: NetNode['h']; off?: NetNode['off']; influence?: number; dominance?: number; tension?: number; fx?: NodeFx }
+export interface NodeClipboard { color: string; alpha: number; mode: NetNode['mode']; h: NetNode['h']; off?: NetNode['off']; influence?: number; dominance?: number; tension?: number; softness?: number; spread?: number; falloff?: NetNode['falloff']; customFalloff?: number; boundarySharpness?: number; stretch?: number; fx?: NodeFx }
 export function copyNodeSettings(net: NetMesh, key: string): NodeClipboard | null {
   const p = net.nodes[key];
-  return p ? JSON.parse(JSON.stringify({ color: p.color, alpha: p.alpha, mode: p.mode, h: p.h, off: p.off, influence: p.influence, dominance: p.dominance, tension: p.tension, fx: p.fx })) : null;
+  return p ? JSON.parse(JSON.stringify({ color: p.color, alpha: p.alpha, mode: p.mode, h: p.h, off: p.off, influence: p.influence, dominance: p.dominance, tension: p.tension, softness: p.softness, spread: p.spread, falloff: p.falloff, customFalloff: p.customFalloff, boundarySharpness: p.boundarySharpness, stretch: p.stretch, fx: p.fx })) : null;
 }
 export function pasteNodeSettings(net: NetMesh, keys: string[], clip: NodeClipboard, groups: readonly SettingGroup[] = SETTING_GROUPS): NetMesh {
   const n = cloneNet(net);
@@ -124,6 +127,12 @@ export function pasteNodeSettings(net: NetMesh, keys: string[], clip: NodeClipbo
     if (groups.includes('colorFlow')) {
       if (clip.influence !== undefined) p.influence = clip.influence; else delete p.influence;
       if (clip.dominance !== undefined) p.dominance = clip.dominance; else delete p.dominance;
+      if (clip.softness !== undefined) p.softness = clip.softness; else delete p.softness;
+      if (clip.spread !== undefined) p.spread = clip.spread; else delete p.spread;
+      if (clip.falloff !== undefined) p.falloff = clip.falloff; else delete p.falloff;
+      if (clip.customFalloff !== undefined) p.customFalloff = clip.customFalloff; else delete p.customFalloff;
+      if (clip.boundarySharpness !== undefined) p.boundarySharpness = clip.boundarySharpness; else delete p.boundarySharpness;
+      if (clip.stretch !== undefined) p.stretch = clip.stretch; else delete p.stretch;
     }
     if (groups.includes('effects')) { if (clip.fx && Object.keys(clip.fx).length) p.fx = { ...clip.fx }; else delete p.fx; }
   }

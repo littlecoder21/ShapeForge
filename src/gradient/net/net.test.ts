@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildColorField } from './color';
+import { applyNodeFalloff, buildColorField, nodeColorWeight } from './color';
 import { cubicAt, cubicTangent, dist, splitCubic } from './geometry';
-import { cellEdges, coonsPoint, resolveGrid } from './grid';
-import { constrainNode, dragHandle, setNodeMode } from './handles';
+import { cellEdges, coonsPoint, pctToPx, resolveGrid } from './grid';
+import { MIN_HANDLE_PX, constrainNode, dragHandle, retractHandles, setNodeMode } from './handles';
 import { moveNodes } from './edit';
 import { cloneNet, normalizeNet } from './normalize';
 import { NET_PRESETS, buildNetPreset, randomizeNet } from './presets';
@@ -13,6 +13,7 @@ import { buildScene } from './scene';
 import { adaptiveSubdivide, createNet, evenSpacing, insertCol, insertRow, isoCurve, removeCol, removeRow, subdivideAll, transposeNet } from './topology';
 import { nodeKey, type NetMesh } from './types';
 import { normalizeProject, newLayer, newProject } from '../engine/model';
+import { animateNet, hasNetAnimation } from './animation';
 
 const F = { w: 600, h: 400 };
 const wavy = (seed = 3): NetMesh => buildNetPreset(NET_PRESETS[1], seed);
@@ -74,7 +75,89 @@ test('a net layer survives project normalisation and survives a corrupt net', ()
   assert.equal(normalizeProject(bad).layers[0].net, undefined);
 });
 
+test('per-node distribution settings survive normalization and old meshes use stable defaults', () => {
+  const net = createNet({ rows: 3, cols: 3 });
+  const key = nodeKey(net.rows[1], net.cols[1]);
+  net.nodes[key].softness = 0.15;
+  net.nodes[key].spread = 1.7;
+  net.nodes[key].falloff = 'gaussian';
+  net.nodes[key].customFalloff = 2.1;
+  net.nodes[key].boundarySharpness = 0.9;
+  net.nodes[key].stretch = 1.6;
+  const back = normalizeNet(JSON.parse(JSON.stringify(net)))!;
+  assert.deepEqual(back.nodes[key], net.nodes[key]);
+
+  const old = createNet({ rows: 3, cols: 3 });
+  delete old.nodes[key].softness;
+  const repaired = normalizeNet(JSON.parse(JSON.stringify(old)))!;
+  assert.equal(repaired.nodes[key].softness, undefined);
+  assert.equal(repaired.nodes[key].spread, undefined);
+  assert.equal(repaired.nodes[key].falloff, undefined);
+});
+
+test('distribution falloffs and weights stay bounded and differ independently', () => {
+  assert.equal(applyNodeFalloff(0.5, 'linear'), 0.5);
+  assert.equal(applyNodeFalloff(0.5, 'ease-in'), 0.25);
+  assert.equal(applyNodeFalloff(0.5, 'ease-out'), 0.75);
+  assert.ok(applyNodeFalloff(0.5, 'gaussian') > 0 && applyNodeFalloff(0.5, 'gaussian') < 1);
+  const sharp = nodeColorWeight(0.5, 0, 1, 'smoothstep', 1, 0.9, 1);
+  const soft = nodeColorWeight(0.5, 1, 1.8, 'gaussian', 1, 0.1, 1.5);
+  assert.ok(sharp >= 0 && sharp <= 1);
+  assert.ok(soft >= 0 && soft <= 1);
+  assert.notEqual(sharp, soft);
+});
+
+test('node distribution tracks animate deterministically without mutating the source', () => {
+  const net = createNet({ rows: 3, cols: 3 });
+  const key = nodeKey(net.rows[1], net.cols[1]);
+  const animation = {
+    enabled: true, duration: 10, delay: 0, easing: 'linear', direction: 'alternate' as const,
+    tracks: [
+      { id: 's', prop: 'netSoftness' as const, stopId: key, from: 0, to: 100, duration: 10 },
+      { id: 'p', prop: 'netSpread' as const, stopId: key, from: 100, to: 200, duration: 10 },
+      { id: 'd', prop: 'netDominance' as const, stopId: key, from: 1, to: 2, duration: 10 },
+    ],
+  };
+  assert.equal(hasNetAnimation(animation), true);
+  const start = animateNet(net, 0, animation);
+  const end = animateNet(net, 5, animation);
+  assert.equal(start.nodes[key].softness, 0);
+  assert.equal(end.nodes[key].softness, 0.5);
+  assert.equal(end.nodes[key].spread, 1.5);
+  assert.equal(end.nodes[key].dominance, 1.5);
+  assert.equal(net.nodes[key].softness, undefined);
+});
+
 /* ───────── handles & curve continuity ───────── */
+
+test('shared cell edges keep identical colour samples with independent node distribution settings', () => {
+  const net = createNet({ rows: 3, cols: 3 });
+  for (const key of [nodeKey(net.rows[0], net.cols[1]), nodeKey(net.rows[1], net.cols[1]), nodeKey(net.rows[2], net.cols[1])]) {
+    net.nodes[key].softness = key === nodeKey(net.rows[1], net.cols[1]) ? 0.9 : 0.1;
+    net.nodes[key].spread = key === nodeKey(net.rows[1], net.cols[1]) ? 1.8 : 0.7;
+    net.nodes[key].boundarySharpness = 0.85;
+  }
+  const g = resolveGrid(net, F), field = buildColorField(net, g);
+  const left = field.cell(0, 0), right = field.cell(0, 1);
+  for (let k = 0; k <= 12; k++) {
+    const v = k / 12, a = new Float64Array(field.channels), b = new Float64Array(field.channels);
+    left.at(1, v, a); right.at(0, v, b);
+    for (let ch = 0; ch < field.channels; ch++) near(a[ch], b[ch], 1e-8, `shared edge channel ${ch} at ${v}`);
+  }
+});
+
+test('moving a node redistributes its sampled colour while the source mesh stays unchanged', () => {
+  const net = createNet({ rows: 3, cols: 3 }), key = nodeKey(net.rows[1], net.cols[1]);
+  net.nodes[key].softness = 0.8; net.nodes[key].spread = 1.6; net.nodes[key].stretch = 1.7;
+  const before = buildColorField(net, resolveGrid(net, F)).cell(1, 1);
+  const moved = moveNodes(net, [key], 8, 5);
+  const after = buildColorField(moved, resolveGrid(moved, F)).cell(1, 1);
+  const a = new Float64Array(4), b = new Float64Array(4);
+  before.at(0.5, 0.5, a); after.at(0.5, 0.5, b);
+  assert.notEqual(a[0], b[0]);
+  assert.equal(net.nodes[key].x, 50);
+  assert.equal(net.nodes[key].y, 50);
+});
 
 test('handles are stored relative to the node: moving a node carries its handles', () => {
   const net = wavy(); const key = nodeKey(net.rows[2], net.cols[2]);
@@ -132,6 +215,24 @@ test('dragging a handle: aligned keeps the opposite direction, symmetric keeps i
   assert.notDeepEqual(net.nodes[key(net)].h.t, before);
   const locked = cloneNet(net); locked.nodes[key(net)].locked = true;
   assert.equal(dragHandle(locked, F, key(net), 'r', { x: 0, y: 0 }), locked);
+});
+
+test('handles dragged over a node stop at a visible minimum distance', () => {
+  const key = (n: NetMesh) => nodeKey(n.rows[1], n.cols[1]);
+  const net = createNet({ rows: 3, cols: 3 }), g = resolveGrid(net, F), p = g.P[1 * 3 + 1];
+  const right = dragHandle(net, F, key(net), 'r', { x: p.x + 1, y: p.y });
+  const gv = resolveGrid(right, F).HV.r[4];
+  assert.ok(Math.hypot(gv.x, gv.y) >= MIN_HANDLE_PX - 1e-6);
+  const over = dragHandle(net, F, key(net), 'r', p);
+  const origin = resolveGrid(over, F).HV.r[4];
+  assert.ok(Math.hypot(origin.x, origin.y) >= MIN_HANDLE_PX - 1e-6);
+
+  const retraced = retractHandles(net, [key(net)]);
+  for (const d of ['t', 'r', 'b', 'l'] as const) {
+    const hv = retraced.nodes[key(net)].h[d];
+    const px = pctToPx(hv, F);
+    assert.ok(Math.hypot(px.x, px.y) >= MIN_HANDLE_PX - 1e-6);
+  }
 });
 
 test('constrainNode keeps a pair collinear', () => {

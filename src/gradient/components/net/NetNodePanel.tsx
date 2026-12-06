@@ -3,9 +3,9 @@ import { ALIGN_MODES, moveNodes, patchNodes, selectionBounds, transformNodes } f
 import { fxAmount, setNodeFx, similarNodes } from '../../net/fx';
 import { handleHasEdge, indexOfKey, resolveGrid } from '../../net/grid';
 import { dragHandle, setHandleEnabled } from '../../net/handles';
-import { HANDLE_DIRS, HANDLE_LABEL, HANDLE_MODES, HANDLE_MODE_INFO, NODE_FX_INFO, NODE_FX_KEYS } from '../../net/types';
+import { HANDLE_DIRS, HANDLE_LABEL, HANDLE_MODES, HANDLE_MODE_INFO, NET_FALLOFF_INFO, NET_FALLOFFS, NODE_FX_INFO, NODE_FX_KEYS } from '../../net/types';
 import { ColorInput, Empty } from '../ui';
-import { Btn, Num, Row, useNetPanel } from './netHooks';
+import { Btn, Num, Pick, Row, useNetPanel } from './netHooks';
 
 const ALIGN_LABEL = { left: 'Left', centerX: 'Centre', right: 'Right', top: 'Top', centerY: 'Middle', bottom: 'Bottom' } as const;
 
@@ -66,8 +66,26 @@ export default function NetNodePanel() {
     <Section title="Colour flow" hint="how this node’s colour spreads" open={false}>
       <Num label="Influence" value={node.influence ?? 1} min={0} max={2} step={0.05} def={1} set={v => flow({ influence: v }, 'net-node-influence')} testId="ns-node-influence" />
       <Num label="Dominance" value={node.dominance ?? 1} min={0.25} max={4} step={0.05} def={1} set={v => flow({ dominance: v }, 'net-node-dominance')} testId="ns-node-dominance" />
+      <Num label="Colour softness" value={Math.round((node.softness ?? 0.5) * 100)} min={0} max={100} step={1} unit="%" def={50} set={v => flow({ softness: v / 100 }, 'net-node-softness')} testId="ns-node-softness" />
+      <Num label="Colour spread" value={Math.round((node.spread ?? 1) * 100)} min={0} max={200} step={1} unit="%" def={100} set={v => flow({ spread: v / 100 }, 'net-node-spread')} testId="ns-node-spread" />
+      <Num label="Boundary sharpness" value={Math.round((node.boundarySharpness ?? 0.5) * 100)} min={0} max={100} step={1} unit="%" def={50} set={v => flow({ boundarySharpness: v / 100 }, 'net-node-boundary')} testId="ns-node-boundary" />
+      <Num label="Colour stretch" value={Math.round((node.stretch ?? 1) * 100)} min={0} max={200} step={1} unit="%" def={100} set={v => flow({ stretch: v / 100 }, 'net-node-stretch')} testId="ns-node-stretch" />
+      <Pick label="Falloff" value={node.falloff ?? 'smoothstep'} options={NET_FALLOFFS.map(id => ({ id, label: NET_FALLOFF_INFO[id].label }))} onChange={falloff => flow({ falloff }, 'net-node-falloff')} testId="ns-node-falloff" />
+      {node.falloff === 'custom' && <Num label="Custom falloff" value={node.customFalloff ?? 1} min={0.25} max={4} step={0.05} def={1} set={v => flow({ customFalloff: v }, 'net-node-custom-falloff')} testId="ns-node-custom-falloff" />}
       <Num label="Handle tension" value={node.tension ?? 1} min={0} max={2} step={0.05} def={1} set={v => flow({ tension: v }, 'net-node-tension')} testId="ns-node-tension" />
-      <p className="hint">Influence widens or narrows how far the colour flows into neighbouring cells. Dominance makes it win more of the blend. Tension lengthens or shortens this node’s handles.</p>
+      <p className="hint">Colour softness controls distribution, spread controls reach, and stretch responds to geometry. Dominance controls blend strength independently. The existing Soften effect is controlled separately below.</p>
+      <Row>
+        <Btn onClick={() => flow({ softness: 0, spread: 1, falloff: 'smoothstep', boundarySharpness: 0.85, stretch: 1 }, 'net-node-preset')}>Sharp</Btn>
+        <Btn onClick={() => flow({ softness: 0.75, spread: 1.35, falloff: 'gaussian', boundarySharpness: 0.15, stretch: 1.2 }, 'net-node-preset')}>Soft</Btn>
+        <Btn onClick={() => flow({ softness: 0.65, spread: 1.8, falloff: 'smootherstep', boundarySharpness: 0.25, stretch: 1.5 }, 'net-node-preset')}>Wide diffusion</Btn>
+      </Row>
+      <Row>
+        <Btn onClick={() => flow({ softness: 0.15, spread: 0.65, falloff: 'ease-in', boundarySharpness: 0.75, stretch: 0.8 }, 'net-node-preset')}>Concentrated</Btn>
+        <Btn onClick={() => flow({ softness: 0.55, spread: 1.25, falloff: 'smootherstep', boundarySharpness: 0.35, stretch: 1.8 }, 'net-node-preset')}>Organic flow</Btn>
+        <Btn onClick={() => flow({ softness: 0.25, spread: 1, falloff: 'linear', boundarySharpness: 0.95, stretch: 1 }, 'net-node-preset')}>Defined boundary</Btn>
+      </Row>
+      <Btn wide onClick={() => flow({ softness: 0.5, spread: 1.5, falloff: 'smoothstep', boundarySharpness: 0.1, stretch: 1.15 }, 'net-node-preset')}>Fluid blend</Btn>
+      <Btn wide onClick={() => flow({ softness: 0.5, spread: 1, falloff: 'smoothstep', customFalloff: 1, boundarySharpness: 0.5, stretch: 1 }, 'net-node-reset')}>Reset distribution</Btn>
     </Section>
 
     <Section title="Colour effects" hint="grain · soften · glow" open={false}>

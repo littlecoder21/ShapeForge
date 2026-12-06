@@ -1,7 +1,7 @@
 import { decodeColor, encodeColor, hexToUnit, type FieldSpace, type Vec3 } from '../engine/colorScience';
 import { clamp, len, sub } from './geometry';
 import { nodeAt, type Grid } from './grid';
-import { NODE_FX_KEYS, type HuePath, type NetGrade, type NetMesh, type NodeFxKey } from './types';
+import { NODE_FX_KEYS, type HuePath, type NetFalloff, type NetGrade, type NetMesh, type NodeFxKey } from './types';
 
 /* ═══════════ Colour surface ═══════════
  * Every node carries a colour. Inside a cell the colour is a bicubic Hermite surface through the four node colours, with tangents
@@ -72,19 +72,75 @@ function axisTangents(v: ArrayLike<number>, s: ArrayLike<number>, n: number, ove
   }
 }
 
+export function applyNodeFalloff(t: number, profile: NetFalloff = 'smoothstep', custom = 1): number {
+  t = clamp(t, 0, 1);
+  if (profile === 'linear') return t;
+  if (profile === 'smootherstep') return t * t * t * (t * (t * 6 - 15) + 10);
+  if (profile === 'ease-in') return t * t;
+  if (profile === 'ease-out') return 1 - (1 - t) * (1 - t);
+  if (profile === 'gaussian') return (1 - Math.exp(-1.5 * t * t)) / (1 - Math.exp(-1.5));
+  if (profile === 'custom') return Math.pow(t, clamp(custom, 0.25, 4));
+  return t * t * (3 - 2 * t);
+}
+
+/** Node-aware corner weighting inside the existing Hermite patch. Defaults return the original Hermite weight exactly. */
+export function nodeColorWeight(base: number, softness = 0.5, spread = 1, falloff: NetFalloff = 'smoothstep', custom = 1, boundarySharpness = 0.5, stretch = 1): number {
+  if (Math.abs(softness - 0.5) < 1e-9 && Math.abs(spread - 1) < 1e-9 && falloff === 'smoothstep' && Math.abs(boundarySharpness - 0.5) < 1e-9 && Math.abs(stretch - 1) < 1e-9) return base;
+  let t = clamp(0.5 + (base - 0.5) * (1 + (clamp(spread, 0, 2) - 1) * 0.35 + (clamp(stretch, 0, 2) - 1) * 0.15), 0, 1);
+  if (falloff !== 'smoothstep') {
+    const shaped = applyNodeFalloff(t, falloff, custom);
+    t = t + (shaped - t) * 0.8;
+  }
+  const softnessExponent = 1 + (0.5 - clamp(softness, 0, 1)) * 1.8;
+  t = Math.pow(t, softnessExponent);
+  const boundaryExponent = 1 + (clamp(boundarySharpness, 0, 1) - 0.5) * 1.8;
+  return Math.pow(t, boundaryExponent);
+}
+
 export function buildColorField(net: NetMesh, g: Grid): ColorField {
   const { nr, nc } = g, { space, huePath, smooth, tension, spread, overshoot } = net.color;
   // an effect only becomes a channel when a node uses it, so a mesh without node effects costs exactly what it always did
   const fx = NODE_FX_KEYS.filter(k => { for (let r = 0; r < nr; r++) for (let c = 0; c < nc; c++) if ((nodeAt(net, r, c).fx?.[k] ?? 0) > 0) return true; return false; });
   const CHT = CH + fx.length, fxMax = new Float64Array(fx.length);
   const enc = new Float64Array(nr * nc * CHT), wgt = new Float64Array(nr * nc), infl = new Float64Array(nr * nc);
+  const softness = new Float64Array(nr * nc), nodeSpread = new Float64Array(nr * nc), boundary = new Float64Array(nr * nc), stretch = new Float64Array(nr * nc);
+  const stretchU = new Float64Array(nr * nc), stretchV = new Float64Array(nr * nc);
+  const falloff = new Uint8Array(nr * nc), customFalloff = new Float64Array(nr * nc);
+  const profiles: readonly NetFalloff[] = ['linear', 'smoothstep', 'smootherstep', 'ease-in', 'ease-out', 'gaussian', 'custom'];
   let hasWeights = false;
   for (let r = 0; r < nr; r++) for (let c = 0; c < nc; c++) {
     const n = nodeAt(net, r, c), i = (r * nc + c) * CHT, e = encodeColor(hexToUnit(n.color), space);
     enc[i] = e[0]; enc[i + 1] = e[1]; enc[i + 2] = e[2]; enc[i + 3] = n.alpha;
     for (let q = 0; q < fx.length; q++) { const v = n.fx?.[fx[q]] ?? 0; enc[i + CH + q] = v; if (v > fxMax[q]) fxMax[q] = v; }
     wgt[r * nc + c] = n.dominance ?? 1; infl[r * nc + c] = n.influence ?? 1;
-    if (n.dominance !== undefined && n.dominance !== 1) hasWeights = true;
+    softness[r * nc + c] = n.softness ?? 0.5;
+    nodeSpread[r * nc + c] = n.spread ?? 1;
+    boundary[r * nc + c] = n.boundarySharpness ?? 0.5;
+    stretch[r * nc + c] = n.stretch ?? 1;
+    customFalloff[r * nc + c] = n.customFalloff ?? 1;
+    const fi = profiles.indexOf(n.falloff ?? 'smoothstep');
+    falloff[r * nc + c] = fi >= 0 ? fi : 1;
+    const pu = g.P[r * nc + c];
+    const pl = c > 0 ? g.P[r * nc + c - 1] : pu;
+    const pr = c + 1 < nc ? g.P[r * nc + c + 1] : pu;
+    const pt = r > 0 ? g.P[(r - 1) * nc + c] : pu;
+    const pb = r + 1 < nr ? g.P[(r + 1) * nc + c] : pu;
+    const hx = len(sub(pr, pu)) + len(sub(pu, pl));
+    const vy = len(sub(pb, pu)) + len(sub(pu, pt));
+    const handleX = len(g.HV.r[r * nc + c]) + len(g.HV.l[r * nc + c]);
+    const handleY = len(g.HV.b[r * nc + c]) + len(g.HV.t[r * nc + c]);
+    const curvedX = clamp(handleX / Math.max(1, hx), 0.25, 2.5);
+    const curvedY = clamp(handleY / Math.max(1, vy), 0.25, 2.5);
+    const s = stretch[r * nc + c];
+    stretchU[r * nc + c] = 1 + (s - 1) * clamp((curvedX - 1) * 0.45 + 0.25, -0.6, 0.6);
+    stretchV[r * nc + c] = 1 + (s - 1) * clamp((curvedY - 1) * 0.45 + 0.25, -0.6, 0.6);
+    if ((n.dominance !== undefined && n.dominance !== 1) ||
+        (n.softness !== undefined && n.softness !== 0.5) ||
+        (n.spread !== undefined && n.spread !== 1) ||
+        (n.falloff !== undefined && n.falloff !== 'smoothstep') ||
+        (n.customFalloff !== undefined && n.customFalloff !== 1) ||
+        (n.boundarySharpness !== undefined && n.boundarySharpness !== 0.5) ||
+        (n.stretch !== undefined && n.stretch !== 1)) hasWeights = true;
   }
   if (space === 'oklch') {
     const hue = (r: number, c: number) => (r * nc + c) * CHT + 2, chroma = (r: number, c: number) => enc[(r * nc + c) * CHT + 1];
@@ -111,12 +167,22 @@ export function buildColorField(net: NetMesh, g: Grid): ColorField {
     for (let r = 0; r < nr; r++) {
       for (let c = 0; c < nc; c++) line[c] = enc[(r * nc + c) * CHT + ch];
       axisTangents(line, sU, nc, overshoot, tan);
-      for (let c = 0; c < nc; c++) mU[(r * nc + c) * CHT + ch] = tan[c] * gain * infl[r * nc + c];
+      for (let c = 0; c < nc; c++) {
+        const k = r * nc + c;
+        const geometryReach = 0.65 + softness[k] * 0.7;
+        const reach = clamp(nodeSpread[k] * geometryReach * (0.5 + stretch[k] * 0.5) * stretchU[k], 0.15, 4);
+        mU[k * CHT + ch] = tan[c] * gain * infl[k] * reach;
+      }
     }
     for (let c = 0; c < nc; c++) {
       for (let r = 0; r < nr; r++) line[r] = enc[(r * nc + c) * CHT + ch];
       axisTangents(line, sV, nr, overshoot, tan);
-      for (let r = 0; r < nr; r++) mV[(r * nc + c) * CHT + ch] = tan[r] * gain * infl[r * nc + c];
+      for (let r = 0; r < nr; r++) {
+        const k = r * nc + c;
+        const geometryReach = 0.65 + softness[k] * 0.7;
+        const reach = clamp(nodeSpread[k] * geometryReach * (0.5 + stretch[k] * 0.5) * stretchV[k], 0.15, 4);
+        mV[k * CHT + ch] = tan[r] * gain * infl[k] * reach;
+      }
     }
   }
   const cell = (i: number, j: number): CellColor => {
@@ -132,11 +198,13 @@ export function buildColorField(net: NetMesh, g: Grid): ColorField {
         const b0 = fu0 * fv0, b1 = fu1 * fv0, b2 = fu0 * fv1, b3 = fu1 * fv1;
         const tu0 = gu0 * fv0, tu1 = gu1 * fv0, tu2 = gu0 * fv1, tu3 = gu1 * fv1;
         const tv0 = fu0 * gv0, tv1 = fu1 * gv0, tv2 = fu0 * gv1, tv3 = fu1 * gv1;
-        const D = hasWeights ? W[0] * b0 + W[1] * b1 + W[2] * b2 + W[3] * b3 : 1;
+        const s0 = hasWeights ? W[0] * nodeColorWeight(b0, softness[idx[0]], nodeSpread[idx[0]], profiles[falloff[idx[0]]], customFalloff[idx[0]], boundary[idx[0]], stretch[idx[0]]) : b0;
+        const s1 = hasWeights ? W[1] * nodeColorWeight(b1, softness[idx[1]], nodeSpread[idx[1]], profiles[falloff[idx[1]]], customFalloff[idx[1]], boundary[idx[1]], stretch[idx[1]]) : b1;
+        const s2 = hasWeights ? W[2] * nodeColorWeight(b2, softness[idx[2]], nodeSpread[idx[2]], profiles[falloff[idx[2]]], customFalloff[idx[2]], boundary[idx[2]], stretch[idx[2]]) : b2;
+        const s3 = hasWeights ? W[3] * nodeColorWeight(b3, softness[idx[3]], nodeSpread[idx[3]], profiles[falloff[idx[3]]], customFalloff[idx[3]], boundary[idx[3]], stretch[idx[3]]) : b3;
+        const D = s0 + s1 + s2 + s3;
         for (let ch = 0; ch < CHT; ch++) {
-          const val = hasWeights
-            ? W[0] * b0 * C[ch] + W[1] * b1 * C[o1 + ch] + W[2] * b2 * C[o2 + ch] + W[3] * b3 * C[o3 + ch]
-            : b0 * C[ch] + b1 * C[o1 + ch] + b2 * C[o2 + ch] + b3 * C[o3 + ch];
+          const val = s0 * C[ch] + s1 * C[o1 + ch] + s2 * C[o2 + ch] + s3 * C[o3 + ch];
           const t = tu0 * U[ch] + tu1 * U[o1 + ch] + tu2 * U[o2 + ch] + tu3 * U[o3 + ch] + tv0 * V[ch] + tv1 * V[o1 + ch] + tv2 * V[o2 + ch] + tv3 * V[o3 + ch];
           out[ch] = (val + t) / D;
         }

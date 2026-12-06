@@ -1,400 +1,477 @@
-# Upgrade ShapeForge Normal Mesh Builder — Advanced Fluid Mesh & Local Blend Engine
+# MASTER IMPLEMENTATION PROMPT — Advanced Per-Node Color Softness & Influence Control for ShapeForge Grid Mesh
 
-## Project context
+## 1. Project Objective
 
-Work inside the existing ShapeForge gradient system.
+Upgrade the existing ShapeForge Grid Mesh system to provide advanced, independent control over how each color node distributes, stretches, blends and transitions its color into surrounding areas.
 
-The target is the **normal/freeform Mesh Builder**, specifically its existing Smooth Mesh Field engine.
+The goal is NOT to create a new mesh editor or replace the current rendering engine.
 
-Relevant existing files:
+Extend the existing grid mesh architecture so every color node can independently control its color behavior.
 
-- `src/gradient/engine/mesh.ts`
-- `src/gradient/engine/meshField.ts`
-- `src/gradient/engine/meshFieldSettings.ts`
-- `src/gradient/engine/meshFieldExport.ts`
-- `src/gradient/engine/meshFieldRuntime.js`
-- `src/gradient/components/MeshBuilder.tsx`
-- `src/gradient/components/MeshPanel.tsx`
-- `src/gradient/components/MeshFieldCanvas.tsx`
+The desired visual capability is inspired by advanced organic mesh-gradient systems where:
+- Some color nodes produce concentrated, relatively sharp color regions.
+- Some nodes produce broad, soft color diffusion.
+- Some nodes create intermediate transitions.
+- Moving a node changes the spatial distribution and stretching of its color.
+- Curved grid boundaries influence how color is distributed through the mesh.
+- Different nodes can have completely different softness settings in the same mesh.
 
-Understand the existing architecture before changing anything.
-
-### Critical restrictions
-
-1. Do NOT build or use the Grid/Net Mesh system.
-2. Do NOT replace the existing normal Mesh Builder.
-3. Do NOT remove the existing CSS radial-gradient renderer.
-4. Do NOT remove the current Smooth Mesh Field interpolation methods.
-5. Do NOT remove the Procedural WebGL renderer.
-6. Preserve existing project compatibility, point editing, color sampling, effects, animations, undo/redo, and export functionality.
-7. Extend the current architecture rather than creating an unrelated gradient editor.
-
-The objective is to transform the existing Smooth Mesh Field into a professional fluid color-field engine capable of producing sophisticated liquid mesh gradients with locally variable soft and sharp color transitions.
+The final result should feel like a professional procedural color-surface editor, not a conventional blurred gradient.
 
 ---
 
-# 1. Build a Local Blend and Boundary Engine
+## 2. First: Audit the Existing Implementation
 
-This is the most important requirement.
+Before modifying anything, thoroughly inspect the current implementation.
 
-Currently, the Smooth Mesh Field renderer calculates normalized weighted color contributions from all mesh points. Its `sharpness` setting is global.
+Prioritize these existing files:
 
-Upgrade this system to support different transition characteristics in different areas of the same gradient.
+- `src/gradient/net/types.ts`
+- `src/gradient/net/color.ts`
+- `src/gradient/net/scene.ts`
+- `src/gradient/net/raster.ts`
+- `src/gradient/net/regions.ts`
+- All Net Mesh editor components, node selection panels, property controls and export modules.
 
-For example:
+Investigate:
 
-- Red to orange: very soft, wide transition.
-- Orange to purple: narrow, defined transition.
-- Purple to blue: smooth, wide transition.
-- Blue to cyan: medium transition.
+1. How NetNode stores color and existing properties.
+2. How node influence and dominance currently work.
+3. How bicubic Hermite color interpolation is calculated.
+4. How Coons-style curved cell geometry maps normalized coordinates into the rendered surface.
+5. How neighboring cells share edge colors.
+6. How local effects such as Soften, Grain and Glow are applied.
+7. How color fields are animated and exported.
+8. How existing project serialization and JSON loading work.
 
-All of these boundaries must coexist inside one composition.
+Identify the exact rendering stage where node-specific color softness should be introduced.
 
-Do not implement this using a global CSS blur or a collection of independent radial gradients.
+Do not duplicate existing functionality.
 
-### Required capabilities
+Preserve existing architecture wherever practical.
 
-- Local transition width.
-- Local edge softness.
-- Local boundary contrast.
-- Adjustable falloff curves.
-- Smooth-to-crisp transitions.
-- Independent boundary deformation.
-- Natural blending without visible seams.
-- Continuous color interpolation without abrupt discontinuities.
+---
 
-### Technical direction
+## 3. New Per-Node Controls
 
-Design a boundary-aware weighting system on top of the existing normalized field weights.
+Introduce the following controls for every individual color node.
 
-Each pixel should identify the dominant competing color influences. Use their relative contributions to determine the transition behavior.
+### A. Color Softness
 
-Support optional pair-specific boundary settings keyed by stable mesh-point IDs.
+The most important new property.
 
-A boundary override should be able to define:
+Controls how concentrated or diffused the node's color appears.
 
-- Transition width.
-- Softness.
-- Contrast.
+Range: 0–100%.
+
+Behavior:
+
+- 0%: Concentrated color with relatively defined transitions.
+- 25%: Slightly softened color distribution.
+- 50%: Balanced, natural blending.
+- 75%: Broad and smooth color distribution.
+- 100%: Very soft, widely diffused color influence.
+
+This must be independent for every node.
+
+A single mesh should allow one node to be sharp, another soft, another moderately diffused and another concentrated.
+
+Do not implement this as an ordinary post-processing blur.
+
+It must influence the actual spatial color distribution.
+
+### B. Color Spread
+
+Controls how far the node's color influence extends.
+
+Range: 0–200%, with 100% as the default.
+
+- Lower values produce localized color regions.
+- Higher values extend color into surrounding areas.
+- Spread must interact predictably with Color Softness.
+
+### C. Color Dominance
+
+Retain the existing dominance property.
+
+It controls the relative strength of the node against neighboring color nodes.
+
+Do not introduce a duplicate dominance implementation.
+
+Ensure dominance and softness have independent responsibilities.
+
+### D. Falloff
+
+Controls how the node's influence decreases with distance.
+
+Provide selectable falloff profiles:
+
+- Linear
+- Smoothstep
+- Smootherstep
+- Ease In
+- Ease Out
+- Gaussian-like
+- Custom
+
+Custom should allow adjustment of the falloff curve.
+
+### E. Boundary Sharpness
+
+Controls how defined the transition between neighboring color regions appears.
+
+Range: 0–100%.
+
+- Low values produce smooth transitions.
+- Medium values produce visible but natural color separation.
+- High values produce more defined color boundaries.
+
+This should not create artificial outlines or hard cell borders.
+
+It controls color transition behavior only.
+
+### F. Color Stretch
+
+Controls how the color distribution responds to node movement and curved mesh geometry.
+
+Range: 0–200%.
+
+The goal is to reproduce organic color stretching:
+
+- When a node moves farther from neighboring nodes, its color distribution can stretch.
+- When nodes become closer, the color influence can become more concentrated.
+- Curved boundaries should influence the direction and distribution of the color field.
+- Users should be able to adjust the strength of this behavior.
+
+Do not make stretching an uncontrolled side effect. Provide a predictable parameter.
+
+---
+
+## 4. Rendering Architecture
+
+This is the most important implementation requirement.
+
+Integrate the new properties into the existing color-field calculation.
+
+Do not simply add CSS blur, Canvas shadow blur or independent Gaussian blur filters to individual nodes.
+
+Those approaches can produce:
+- Unwanted overlapping halos.
+- Muddy colors.
+- Loss of color definition.
+- Visible seams between cells.
+- Inconsistent results during animation.
+- Poor export quality.
+
+Instead, implement a geometry-aware, node-specific color influence model.
+
+### Required behavior
+
+Each node should contribute color according to:
+
+- Node position.
+- Node color.
+- Existing influence.
+- Existing dominance.
+- Color softness.
+- Color spread.
 - Falloff profile.
-- Organic deformation amount.
-- Optional boundary direction or bias.
+- Boundary sharpness.
+- Color stretch.
 
-When no explicit boundary override exists, derive a natural default from the participating points' existing influence properties and global field settings.
+The renderer should calculate the combined color field using these parameters.
 
-Avoid creating an unnecessarily large manually managed list of every possible point pair. Provide automatic boundary detection and optional overrides for selected neighboring influences.
+### Important: Preserve the current interpolation system
 
-Do not introduce hard Voronoi cuts as the default behavior.
+Keep the existing bicubic Hermite and geometry-based interpolation capabilities.
 
----
+Do not discard them in favor of a completely different global inverse-distance weighting algorithm.
 
-# 2. Improve Point Influence and Falloff
+You may introduce an improved node-influence layer that works with the existing interpolation system.
 
-Extend the existing point influence system.
+Evaluate whether softness should modify:
+- Spatial influence radius.
+- Influence falloff.
+- Local color gradients.
+- Color interpolation weighting.
+- Interior color distribution.
 
-Each point should support:
+Choose the implementation that gives the best visual quality while preserving the current architecture.
 
-- Influence radius.
-- Horizontal and vertical influence.
-- Elliptical rotation.
-- Influence strength.
-- Inner color retention.
-- Outer falloff.
-- Falloff curve.
-- Local softness.
-- Optional local sharpness.
-
-Provide several useful falloff profiles:
-
-- Gaussian.
-- Smoothstep.
-- Smootherstep.
-- Exponential.
-- Power.
-- Custom curve.
-
-Keep the existing point size, strength, aspect, angle, and core properties compatible.
-
-The point should continue to be movable directly on the preview.
-
-Make sure influence calculations remain continuous and numerically stable, including when points overlap heavily or are moved outside the canvas.
+Avoid double-applying softness.
 
 ---
 
-# 3. Advanced Organic Boundary Deformation
+## 5. Geometry-Aware Color Distribution
 
-The existing FBM-based domain warp is a good foundation, but expand it.
+The existing mesh geometry is a major part of this system.
 
-Create a multi-scale organic deformation system.
-
-Required deformation styles:
-
-- Liquid flow.
-- Soft waves.
-- Organic blobs.
-- Flowing ribbons.
-- Turbulent movement.
-- Directional distortion.
-- Swirling motion.
-- Slow atmospheric movement.
-- Custom noise-based deformation.
-
-Add independent controls for:
-
-- Warp strength.
-- Warp scale.
-- Noise frequency.
-- Noise octaves.
-- Distortion amplitude.
-- Direction.
-- Flow speed.
-- Flow complexity.
-- Boundary-specific deformation.
-
-Allow subtle deformation and dramatic liquid transformations.
-
-Most importantly, deformation must change the shapes of color regions and their boundaries, not merely make the entire gradient wobble.
-
-Use stable, deterministic noise and preserve seamless wrapping when the edge mode is set to wrap.
-
----
-
-# 4. Add Advanced Color Blending
-
-Improve the existing color interpolation without breaking its current color spaces.
-
-Retain:
-
-- sRGB.
-- Linear RGB.
-- OKLab.
-- OKLCH.
-
-Improve interpolation behavior when colors are highly saturated or very different in hue.
-
-Add optional controls for:
-
-- Hue interpolation behavior.
-- Chroma preservation.
-- Perceptual smoothness.
-- Color transition contrast.
-- Saturation preservation.
-- Local color mixing bias.
-
-Prevent muddy color transitions where possible.
-
-Avoid simply increasing saturation or contrast to compensate for poor interpolation.
-
-All interpolation modes must remain predictable and consistent between preview and export.
-
----
-
-# 5. Add a Professional Blend Controls Interface
-
-Integrate the new features into the existing MeshPanel.
-
-Do not redesign the entire panel.
-
-Organize the advanced controls into logical sections:
-
-### Global Blend
-- Overall softness.
-- Overall sharpness.
-- Global blend strength.
-- Default falloff.
-- Color mixing mode.
-
-### Local Boundaries
-- Automatic boundary detection.
-- Select boundary.
-- Boundary width.
-- Boundary softness.
-- Boundary contrast.
-- Boundary falloff.
-- Boundary deformation.
-- Reset boundary settings.
-
-### Point Influence
-- Point strength.
-- Influence radius.
-- Elliptical aspect.
-- Rotation.
-- Inner color retention.
-- Falloff curve.
-- Local softness.
-
-### Organic Flow
-- Distortion style.
-- Warp strength.
-- Noise scale.
-- Turbulence.
-- Direction.
-- Animation speed.
-- Flow intensity.
-
-### Surface Appearance
-- Optional soft lighting.
-- Highlight intensity.
-- Shadow intensity.
-- Color depth.
-- Grain.
-- Subtle surface texture.
-
-Keep the interface approachable.
-
-Use progressive disclosure: basic controls should remain easy to find, while advanced controls can be expanded when needed.
-
-Do not overwhelm the normal Mesh Builder with unnecessary controls.
-
----
-
-# 6. Reproduce Sophisticated Fluid Gradient Styles
-
-Create new mesh presets using the upgraded engine.
-
-Include at least:
-
-1. Neon Liquid — vivid pink, purple, orange, cyan and deep blue with mixed sharp and soft boundaries.
-2. Soft Sculpted — warm peach, coral and red with broad smooth transitions.
-3. Aurora Flow — cyan, blue, violet and green with organic movement.
-4. Molten Flow — orange, red and yellow with narrow flowing boundaries.
-5. Deep Ocean — dark navy, blue, teal and cyan.
-6. Chromatic Liquid — highly saturated contrasting colors with irregular boundaries.
-7. Atmospheric — wide, extremely soft color regions.
-8. Fluid Contrast — alternating wide and narrow transitions in one composition.
-
-Presets must configure actual field parameters and point arrangements. Do not use baked reference images.
-
----
-
-# 7. Improve Rendering Performance
-
-The new system must be practical for interactive editing.
-
-The current CPU renderer evaluates the field across pixels and mesh points. Do not make the preview significantly slower by adding expensive calculations without optimization.
+Color distribution should respond naturally to the actual curved geometry.
 
 Requirements:
 
-- Maintain a lightweight interactive preview.
-- Introduce adaptive preview resolution.
-- Use higher resolution when the user stops dragging or exports.
-- Avoid unnecessary full-field recalculation.
-- Cache reusable point and boundary data.
-- Avoid allocating large temporary arrays per pixel.
-- Reuse prepared field data when possible.
-- Support efficient GPU rendering where appropriate.
-- Keep CPU fallback support.
-- Avoid excessive React re-renders during point dragging.
-- Pause unnecessary animation when the layer is not visible.
-- Respect reduced-motion preferences.
+1. Moving a node should redistribute its color naturally.
+2. Curved Bézier boundaries should influence how color stretches through the mesh.
+3. Color should not behave like a fixed radial gradient disconnected from the mesh.
+4. Color distribution should remain continuous across shared cell boundaries.
+5. Different cells should support different color behaviors where appropriate.
+6. Distorting the mesh should not cause unexpected color discontinuities.
 
-Investigate whether the existing Procedural WebGL renderer can share the upgraded field calculations or settings.
+Investigate geometry-aware parameterization using the existing cell coordinate mapping.
 
-Do not create two implementations that gradually produce different results.
+Do not assume that adding more interpolation points will solve the problem.
+
+The objective is to make color distribution respond to the shape and deformation of the surface.
 
 ---
 
-# 8. Export Must Preserve the Real Gradient
+## 6. Shared Boundary Continuity
 
-This is essential.
+This is a critical requirement.
 
-The upgraded field must not become a static image during normal HTML export.
+Neighboring cells must remain visually connected.
 
-Preserve the existing baked PNG fallback, but ensure the live renderer can reproduce the upgraded field.
+When two cells share an edge:
 
-Support:
+- Their edge color calculations must remain compatible.
+- No visible color seams should appear.
+- No gaps or sudden brightness changes should appear.
+- Different softness settings should not break continuity.
+- Color transitions should remain smooth when nodes or curve handles move.
 
-- Static HTML export.
-- Animated HTML export.
-- Canvas-based rendering.
-- PNG export at user-selected resolution.
-- SVG static fallback where applicable.
-- CSS output for the existing standard radial-gradient renderer.
+Allow neighboring cells to have different interior color behavior while preserving compatible shared-edge results.
 
-The exported HTML runtime must support the same boundary blending, falloff, color interpolation, and organic deformation as the studio renderer.
+Where necessary, introduce shared edge color profiles or boundary constraints.
 
-Add support for animating:
-
-- Organic warp.
-- Flow.
-- Point position.
-- Point size.
-- Point strength.
-- Point opacity.
-- Point color where supported by the existing animation system.
-
-Make sure the exported runtime receives the required point and boundary settings.
-
-The baked fallback should display the correct initial composition before JavaScript starts or when JavaScript is unavailable.
-
-Do not silently substitute the old radial-gradient rendering when an advanced field is enabled.
-
-Clearly distinguish static SVG output from genuinely animated HTML output.
+Do not sacrifice the existing geometry system to achieve this.
 
 ---
 
-# 9. Backward Compatibility and Data Model
+## 7. Node Editing Interface
 
-Extend the existing `MeshFieldSettings` and mesh-point data structures carefully.
+Integrate the new controls into the existing selected-node properties panel.
+
+Do not redesign the entire interface.
+
+Suggested organization:
+
+### Color Distribution
+- Color Softness
+- Color Spread
+- Color Dominance
+- Color Stretch
+
+### Transition Behavior
+- Falloff Profile
+- Boundary Sharpness
+- Custom Falloff Curve
+
+### Existing Effects
+Preserve existing Grain, Soften, Glow and other effect controls.
+
+Clearly distinguish:
+- Color Softness: controls color distribution.
+- Soften Effect: controls the existing visual softening effect.
+
+These must not be confusingly duplicated.
+
+### Interaction requirements
+
+- Controls update the preview immediately.
+- Changing the selected node displays that node's own values.
+- Multiple selected nodes can support multi-editing.
+- Reset controls should restore individual properties.
+- Add useful tooltips explaining the visual impact.
+- Keep the interface responsive on mobile and desktop.
+
+---
+
+## 8. Presets
+
+Introduce useful per-node presets:
+
+- Sharp Color
+- Soft Color
+- Wide Diffusion
+- Concentrated
+- Organic Flow
+- Defined Boundary
+- Fluid Blend
+
+Presets should configure the selected node's distribution properties.
+
+They must not unexpectedly change its position, color or unrelated effects.
+
+---
+
+## 9. Animation Support
+
+All new properties must work with the existing animation system.
+
+Support animation of:
+
+- Color softness.
+- Color spread.
+- Color dominance.
+- Color stretch.
+- Boundary sharpness.
+- Node position.
 
 Requirements:
 
-- Existing projects must load unchanged.
-- Missing new settings must receive safe defaults.
-- Validate and normalize all new values.
-- Preserve stable point IDs.
-- Preserve existing undo/redo behavior.
-- Preserve existing point groups and effects.
-- Preserve existing animation properties.
-- Avoid destructive migrations.
-- Ensure import/export serialization includes the new settings.
-
-If boundary overrides are introduced, store them in a stable, version-compatible structure.
-
-Do not store derived boundary geometry when it can be recalculated reliably.
-
----
-
-# 10. Testing and Quality Assurance
-
-Add tests for:
-
-- Global and local softness.
-- Different softness on different color boundaries.
-- Overlapping point influences.
-- Different falloff curves.
-- Strongly contrasting colors.
-- OKLab and OKLCH interpolation.
-- Organic deformation.
+- Smooth interpolation between keyframes.
+- No sudden changes or flickering.
 - Deterministic rendering.
-- Wrap edge continuity.
-- CPU/GPU parity where applicable.
-- Preview/export consistency.
-- Backward-compatible project loading.
-- Boundary settings serialization.
-- Animated export behavior.
+- Consistent animation in preview and export.
 
-Verify that no new feature breaks the existing CSS mesh, Smooth Mesh Field, or Procedural WebGL paths.
-
-Use visual regression examples with deliberately different local transition widths.
+If the current animation system supports property-level keyframes, integrate with it rather than building a separate animation mechanism.
 
 ---
 
-# Final Acceptance Criteria
+## 10. Performance Requirements
 
-The upgraded normal Mesh Builder should be able to create all of the following in a single composition:
+The new renderer must remain suitable for interactive editing.
 
-- Extremely soft, blurry transitions in some regions.
-- Narrow, crisp but still smoothly blended transitions elsewhere.
-- Large irregular flowing color regions.
-- Organic curved boundaries.
-- Multiple colors merging naturally.
-- Smooth sculpted-looking warm gradients.
-- Highly saturated liquid gradients with strong color separation.
-- Animated organic color fields.
+Priorities:
 
-The user should be able to achieve these results by editing ordinary mesh points and adjusting the new local blend controls.
+- Avoid unnecessary full-field recalculation.
+- Cache reusable geometry and interpolation data.
+- Avoid allocating excessive objects per pixel.
+- Use typed arrays where appropriate.
+- Recalculate only affected data when possible.
+- Keep preview and export quality independent.
+- Maintain consistent frame rates during node dragging.
 
-**The most important objective is not adding more blur. It is giving the user precise control over the shape, width, softness, and deformation of color transitions throughout one continuous 2D mesh field.**
+If necessary, introduce a lower-resolution interactive preview and higher-resolution final rendering.
 
-Before implementation, inspect the complete rendering and export pipeline, identify the correct integration points, and provide a concise implementation plan. Then implement incrementally without replacing unrelated systems. Run the relevant tests and report exactly what was changed, what works, and what remains unsupported.
+Do not compromise final export quality for preview performance.
+
+---
+
+## 11. Project Compatibility
+
+This is an upgrade to an existing project.
+
+Requirements:
+
+- Existing projects must continue loading.
+- Existing JSON files must remain compatible.
+- New properties must have sensible defaults.
+- Missing properties in older projects must not cause errors.
+- Saving and reopening a project must preserve all new settings.
+- Undo and redo must include all new property changes.
+- Copy/paste and node duplication must preserve the new properties.
+
+Do not change the entire project schema unnecessarily.
+
+---
+
+## 12. Export Compatibility
+
+All new color behavior must survive export.
+
+Test:
+
+- PNG export.
+- SVG export where supported.
+- CSS export where supported.
+- Animated export.
+- Embed code.
+- JSON project export.
+
+Do not bake the new behavior into a static image if the export format is expected to preserve editable or animated behavior.
+
+If a target format cannot reproduce a particular effect, handle that limitation explicitly and gracefully.
+
+---
+
+## 13. Testing and Validation
+
+Create test cases covering:
+
+1. One sharp node surrounded by soft nodes.
+2. One soft node surrounded by sharp nodes.
+3. Multiple nodes with different spread values.
+4. Different falloff profiles.
+5. High boundary sharpness.
+6. Strong color stretching.
+7. Moving nodes toward and away from one another.
+8. Moving Bézier handles while color softness is active.
+9. Multiple neighboring cells with different settings.
+10. Animation of softness and spread.
+11. Old project loading.
+12. High-resolution export.
+
+Visually compare results against the existing renderer.
+
+Ensure the new system improves actual color control rather than merely creating a blurrier appearance.
+
+---
+
+## 14. Implementation Strategy
+
+Implement this in controlled stages.
+
+**Stage 1 — Audit**
+Understand the current node model, color renderer, geometry and effects architecture.
+
+**Stage 2 — Core Color Softness**
+Implement per-node softness and verify that different nodes can have independent values.
+
+**Stage 3 — Influence Controls**
+Add spread, falloff and integrate existing dominance.
+
+**Stage 4 — Geometry-Aware Stretching**
+Make color distribution respond naturally to curved mesh geometry and node movement.
+
+**Stage 5 — Boundary Sharpness**
+Add controlled transitions between color regions without introducing seams.
+
+**Stage 6 — UI Integration**
+Add the properties to the existing node editor.
+
+**Stage 7 — Animation and Export**
+Integrate every property into existing animation, serialization and export systems.
+
+**Stage 8 — Optimization and Testing**
+Benchmark, fix visual artifacts and validate old projects.
+
+---
+
+## 15. Strict Development Rules
+
+- Work inside the existing ShapeForge codebase.
+- Do not create a separate mesh editor.
+- Do not replace the existing grid geometry.
+- Do not remove bicubic Hermite interpolation.
+- Do not remove existing node influence or dominance.
+- Do not break existing cell boundaries or Bézier handles.
+- Do not replace existing effects.
+- Do not unnecessarily redesign the interface.
+- Do not introduce unnecessary dependencies.
+- Do not bake the result into an image.
+- Do not make unrelated changes to other gradient systems.
+
+Preserve existing functionality and project compatibility.
+
+Before implementing a new algorithm, explain how it fits into the existing rendering pipeline.
+
+If an existing feature already provides part of the requested behavior, extend it rather than duplicating it.
+
+## Final Expected Result
+
+ShapeForge should retain its current grid mesh editor but gain much more sophisticated color distribution control.
+
+A user should be able to create a mesh where:
+
+- One node produces a sharp, concentrated color region.
+- Another produces a broad, soft color region.
+- Another creates a medium transition.
+- Another stretches its color along a curved boundary.
+- Each node behaves independently.
+- All neighboring cells remain visually connected.
+- Moving nodes and Bézier handles produces natural color deformation.
+
+The result should provide the artistic freedom of professional mesh-gradient software while retaining ShapeForge's existing geometry, effects, animation and export architecture.
+
+**The primary success criterion is not the number of controls added. It is the ability to control exactly how every individual node distributes its color throughout the mesh.**

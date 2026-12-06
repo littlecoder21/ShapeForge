@@ -4,6 +4,8 @@ import { renderNetToCanvas } from '../../net/canvas';
 import { isAnimated } from '../../net/deform';
 import type { NetMesh } from '../../net/types';
 import type { Scene } from '../../net/scene';
+import { animateNet, hasNetAnimation } from '../../net/animation';
+import type { LayerAnimation } from '../../engine/model';
 
 /* Preview rasterization runs off the UI thread; only the newest queued mesh is rendered, so input and SVG handles stay responsive.
  * While a node is dragged every finished frame is painted (they arrive in order, so the picture only ever moves forward) instead of
@@ -37,7 +39,7 @@ interface RenderResponse {
   error?: string;
 }
 
-function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, testId }: { net: NetMesh; canvas: { w: number; h: number }; bleed?: number; playing?: boolean; testId?: string }) {
+function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, animation, testId }: { net: NetMesh; canvas: { w: number; h: number }; bleed?: number; playing?: boolean; animation?: LayerAnimation; testId?: string }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const clock = useRef(0);
   const inFlightRef = useRef<RenderJob | null>(null);
@@ -48,7 +50,7 @@ function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, testId }: { ne
   const idRef = useRef(0);
   const versionRef = useRef(0);
   const draftPx = useRef(DRAFT_PX), draftMs = useRef(0), draftSeen = useRef(0), sentAt = useRef(0);
-  const animated = isAnimated(net.deform);
+  const animated = isAnimated(net.deform) || hasNetAnimation(animation);
   const W = canvas.w, H = canvas.h;
 
   const paintSync = (job: RenderJob) => {
@@ -166,7 +168,8 @@ function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, testId }: { ne
     let alive = true, raf = 0, idle = 0, loop = 0;
     const render = (quality: 'draft' | 'full', time: number) => {
       const [w, h] = dims(W, H, quality === 'full' ? FULL_PX : draftPx.current);
-      submitRef.current?.({ id: ++idRef.current, version, net, w, h, refW: W, quality, time });
+      const animatedNet = animateNet(net, time, animation);
+      submitRef.current?.({ id: ++idRef.current, version, net: animatedNet, w, h, refW: W, quality, time });
     };
     if (animated && playing) {
       const t0 = performance.now() - clock.current;
@@ -178,7 +181,7 @@ function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, testId }: { ne
       idle = window.setTimeout(() => { if (alive) render('full', clock.current / 1000); }, IDLE_MS);
     }
     return () => { alive = false; cancelAnimationFrame(raf); cancelAnimationFrame(loop); window.clearTimeout(idle); };
-  }, [net, W, H, animated, playing]);
+  }, [net, W, H, animated, playing, animation]);
 
   const share = 1 / (1 + 2 * bleed);
   return <canvas ref={ref} className="gs-net-canvas" role="img" aria-label="Grid mesh artwork" data-testid={testId ?? 'gs-net-canvas'}

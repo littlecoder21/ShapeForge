@@ -2,7 +2,7 @@ import { FIELD_SPACES } from '../engine/colorScience';
 import { parseColor } from '../engine/color';
 import { clamp, r3 } from './geometry';
 import {
-  DEFAULT_NET_COLOR, DEFAULT_NET_FX, DEFAULT_SURFACE, DEFORM_KINDS, HANDLE_DIRS, HANDLE_MODES, HUE_PATHS, NODE_FX_KEYS, cellKey, nodeKey,
+  DEFAULT_NET_COLOR, DEFAULT_NET_FX, DEFAULT_SURFACE, DEFORM_KINDS, HANDLE_DIRS, HANDLE_MODES, HUE_PATHS, NET_FALLOFFS, NODE_FX_KEYS, cellKey, nodeKey,
   type HandleDir, type NetCell, type NetColor, type NetDeform, type NetEdgeSettings, type NetEffect, type NetFx, type NetGrade, type NetMesh, type NetNode, type NetRegion, type NetSurface, type NodeFx, type Vec2,
 } from './types';
 
@@ -95,6 +95,12 @@ function normalizeNode(raw: unknown, fb: { x: number; y: number; color: string }
   if (r.influence !== undefined) node.influence = num(r.influence, 0, 2, 1);
   if (r.dominance !== undefined) node.dominance = num(r.dominance, 0.25, 4, 1);
   if (r.tension !== undefined) node.tension = num(r.tension, 0, 2, 1);
+  if (r.softness !== undefined) node.softness = num(r.softness, 0, 1, 0.5);
+  if (r.spread !== undefined) node.spread = num(r.spread, 0, 2, 1);
+  if (typeof r.falloff === 'string' && (NET_FALLOFFS as readonly string[]).includes(r.falloff)) node.falloff = r.falloff as typeof NET_FALLOFFS[number];
+  if (r.customFalloff !== undefined) node.customFalloff = num(r.customFalloff, 0.25, 4, 1);
+  if (r.boundarySharpness !== undefined) node.boundarySharpness = num(r.boundarySharpness, 0, 1, 0.5);
+  if (r.stretch !== undefined) node.stretch = num(r.stretch, 0, 2, 1);
   const fx = normalizeNodeFx(r.fx);
   if (fx) node.fx = fx;
   if (r.locked === true) node.locked = true;

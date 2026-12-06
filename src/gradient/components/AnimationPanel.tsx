@@ -13,6 +13,10 @@ const PROPS: { id: AnimProp; label: string; min: number; max: number; step: numb
   { id: 'hue', label: 'Hue shift', min: 0, max: 360, step: 1, unit: '°' }, { id: 'stopPos', label: 'Stop position', min: 0, max: 100, step: 0.5, unit: '%' },
   { id: 'stopColor', label: 'Stop colour', min: 0, max: 0, step: 0, unit: '' },
   { id: 'meshX', label: 'Point X', min: -20, max: 120, step: 0.5, unit: '%' }, { id: 'meshY', label: 'Point Y', min: -20, max: 120, step: 0.5, unit: '%' },
+  { id: 'netNodeX', label: 'Node X', min: -300, max: 400, step: 0.5, unit: '%' }, { id: 'netNodeY', label: 'Node Y', min: -300, max: 400, step: 0.5, unit: '%' },
+  { id: 'netSoftness', label: 'Node softness', min: 0, max: 100, step: 1, unit: '%' }, { id: 'netSpread', label: 'Node spread', min: 0, max: 200, step: 1, unit: '%' },
+  { id: 'netDominance', label: 'Node dominance', min: 0.25, max: 4, step: 0.05, unit: '' }, { id: 'netStretch', label: 'Node stretch', min: 0, max: 200, step: 1, unit: '%' },
+  { id: 'netBoundary', label: 'Node boundary', min: 0, max: 100, step: 1, unit: '%' },
 ];
 const EASINGS = ['linear', 'ease', 'ease-in', 'ease-out', 'ease-in-out', 'cubic-bezier(0.4, 0, 0.2, 1)', 'cubic-bezier(0.65, 0, 0.35, 1)'];
 
@@ -25,6 +29,13 @@ function defaults(layer: GradientLayer, prop: AnimProp, stopId?: string): Pick<A
     case 'hue': return { from: 0, to: 60 };
     case 'meshX': { const q = layer.mesh.points.find(x => x.id === stopId); return { from: q?.x ?? 50, to: (q?.x ?? 50) + 8 }; }
     case 'meshY': { const q = layer.mesh.points.find(x => x.id === stopId); return { from: q?.y ?? 50, to: (q?.y ?? 50) + 8 }; }
+    case 'netNodeX': { const q = layer.net?.nodes[stopId ?? '']; return { from: q?.x ?? 50, to: (q?.x ?? 50) + 8 }; }
+    case 'netNodeY': { const q = layer.net?.nodes[stopId ?? '']; return { from: q?.y ?? 50, to: (q?.y ?? 50) + 8 }; }
+    case 'netSoftness': { const q = layer.net?.nodes[stopId ?? '']; return { from: (q?.softness ?? 0.5) * 100, to: 100 }; }
+    case 'netSpread': { const q = layer.net?.nodes[stopId ?? '']; return { from: (q?.spread ?? 1) * 100, to: 150 }; }
+    case 'netDominance': { const q = layer.net?.nodes[stopId ?? '']; return { from: q?.dominance ?? 1, to: 1.5 }; }
+    case 'netStretch': { const q = layer.net?.nodes[stopId ?? '']; return { from: (q?.stretch ?? 1) * 100, to: 150 }; }
+    case 'netBoundary': { const q = layer.net?.nodes[stopId ?? '']; return { from: (q?.boundarySharpness ?? 0.5) * 100, to: 100 }; }
     case 'stopPos': { const s = layer.stops.find(x => x.id === stopId); return { from: s?.pos ?? 0, to: Math.min(100, (s?.pos ?? 0) + 20) }; }
     default: { const s = layer.stops.find(x => x.id === stopId), h = hexToHsl(s?.color ?? '#7c5cff'); return { from: s?.color ?? '#7c5cff', to: hslToHex(h.h + 70, h.s, h.l) }; }
   }
@@ -39,10 +50,13 @@ export default function AnimationPanel({ layerId }: { layerId: string }) {
   const setAnim = (patch: Partial<LayerAnimation>, key?: string) => store.updateLayer(layerId, l => ({ ...l, anim: { ...l.anim, ...patch } }), { coalesce: key });
   const setTrack = (id: string, patch: Partial<AnimTrack>, key?: string) => setAnim({ tracks: a.tracks.map(t => (t.id === id ? { ...t, ...patch } : t)) }, key);
   const setPointMotion = (stopId: string, patch: Pick<AnimTrack, 'duration' | 'direction'>, key: string) => setAnim({
-    tracks: a.tracks.map(t => t.stopId === stopId && (t.prop === 'meshX' || t.prop === 'meshY') ? { ...t, ...patch } : t),
+    tracks: a.tracks.map(t => t.stopId === stopId && (t.prop === 'meshX' || t.prop === 'meshY' || t.prop.startsWith('net')) ? { ...t, ...patch } : t),
   }, key);
   const addTrack = (prop: AnimProp) => {
-    const stopId = prop === 'stopPos' || prop === 'stopColor' ? layer.stops[0]?.id : prop === 'meshX' || prop === 'meshY' ? layer.mesh.points[0]?.id : undefined;
+    const stopId = prop === 'stopPos' || prop === 'stopColor' ? layer.stops[0]?.id
+      : prop === 'meshX' || prop === 'meshY' ? layer.mesh.points[0]?.id
+      : prop.startsWith('net') ? (layer.net ? Object.keys(layer.net.nodes)[0] : undefined)
+      : undefined;
     setAnim({ enabled: true, tracks: [...a.tracks.filter(t => !(t.prop === prop && t.stopId === stopId)), { id: uid('t'), prop, stopId, ...defaults(layer, prop, stopId) }] });
   };
   const preset = (tracks: [AnimProp, number | string, number | string][], over: Partial<LayerAnimation> = {}) => setAnim({ enabled: true, tracks: tracks.map(([prop, from, to]) => ({ id: uid('t'), prop, from, to })), ...over });
@@ -50,7 +64,8 @@ export default function AnimationPanel({ layerId }: { layerId: string }) {
   const stopKind = layer.type === 'linear' || layer.type === 'radial' || layer.type === 'conic';
   const avail = PROPS.filter(p => {
     if (layer.type === 'noise') return ['x', 'y', 'opacity'].includes(p.id);
-    if (layer.type === 'mesh') return !['angle', 'stopPos', 'stopColor'].includes(p.id);
+    if (layer.net) return p.id.startsWith('net') || ['x', 'y', 'scale', 'rotate', 'opacity', 'hue'].includes(p.id);
+    if (layer.type === 'mesh') return layer.net ? p.id.startsWith('net') || ['x', 'y', 'scale', 'rotate', 'opacity'].includes(p.id) : !['angle', 'stopPos', 'stopColor'].includes(p.id);
     if (layer.type === 'curve') return ['x', 'y', 'rotate', 'scale', 'opacity', 'hue'].includes(p.id);
     return stopKind && !(p.id === 'angle' && layer.type === 'radial') && p.id !== 'meshX' && p.id !== 'meshY';
   });
@@ -102,11 +117,13 @@ export default function AnimationPanel({ layerId }: { layerId: string }) {
       {!a.tracks.length && <Empty>Add a track, or start from a motion preset. The play button over the canvas previews it.</Empty>}
       {a.tracks.map((tr, trackIndex) => {
         const def = PROPS.find(p => p.id === tr.prop)!, isStop = tr.prop === 'stopPos' || tr.prop === 'stopColor', isPt = tr.prop === 'meshX' || tr.prop === 'meshY';
-        const showPointTiming = isPt && a.tracks.findIndex(t => t.stopId === tr.stopId && (t.prop === 'meshX' || t.prop === 'meshY')) === trackIndex;
+        const isNetNode = tr.prop.startsWith('net');
+        const showPointTiming = (isPt || isNetNode) && a.tracks.findIndex(t => t.stopId === tr.stopId && (t.prop === 'meshX' || t.prop === 'meshY' || t.prop.startsWith('net'))) === trackIndex;
         return <div key={tr.id} className="gs-fxcard" data-testid="anim-track">
           <div className="gs-fxhead"><b>{def.label}</b>
             <button type="button" className="icon-btn" aria-label={`Remove ${def.label} track`} onClick={() => setAnim({ tracks: a.tracks.filter(x => x.id !== tr.id) })}><Trash2 /></button></div>
           {isPt && <select className="generate-select" value={tr.stopId} aria-label="Mesh point" onChange={e => setTrack(tr.id, { stopId: e.target.value, ...defaults(layer, tr.prop, e.target.value) })}>{layer.mesh.points.map((q, i) => <option key={q.id} value={q.id}>Point {i + 1} · {q.color}</option>)}</select>}
+          {isNetNode && layer.net && <select className="generate-select" value={tr.stopId} aria-label="Net node" onChange={e => setTrack(tr.id, { stopId: e.target.value, ...defaults(layer, tr.prop, e.target.value) })}>{Object.entries(layer.net.nodes).map(([id, q], i) => <option key={id} value={id}>Node {i + 1} · {q.color}</option>)}</select>}
           {isStop && <select className="generate-select" value={tr.stopId} aria-label="Stop" onChange={e => setTrack(tr.id, { stopId: e.target.value, ...defaults(layer, tr.prop, e.target.value) })}>{layer.stops.map((s, i) => <option key={s.id} value={s.id}>Stop {i + 1} · {s.color} · {s.pos}%</option>)}</select>}
           {tr.prop === 'stopColor' ? <>
             <div className="field-label">From</div><ColorInput color={String(tr.from)} alpha={1} showAlpha={false} onChange={c => setTrack(tr.id, { from: c }, `tr-${tr.id}f`)} label="From colour" />
