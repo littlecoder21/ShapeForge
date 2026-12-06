@@ -1,5 +1,6 @@
 import { ditherAt } from '../engine/colorScience';
 import { hash2 } from '../engine/fieldNoise';
+import { GLOW_GAIN, averageLow, blurImage, brightPass, grainNoise, grainTone, lowFactor, makeLow, sampleLow, type LowRes } from './fx';
 import type { CellMesh, RenderOpts, Scene } from './scene';
 import { buildScene } from './scene';
 import type { NetMesh } from './types';
@@ -8,14 +9,17 @@ import type { NetMesh } from './types';
  * Gouraud triangles in fixed point (1/256 px) with the top-left fill rule: two triangles sharing an edge cover every sample exactly
  * once, so there are no cracks and no double-blended seams between neighbouring patches. Cells are painted in grid order, so where
  * a patch folds over its neighbour the later one sits on top and the fold shows as a crisp edge (like folded fabric).
- * Colours accumulate in float (premultiplied) so large soft gradients never band; a final pass adds dither and grain.
+ * Colours accumulate in float (premultiplied) so large soft gradients never band; a final pass adds the node effects (soften, glow),
+ * film grain and dither.
+ *
+ * Every vertex carries 5 floats (r, g, b, alpha, grain·alpha) and, when a node uses Soften or Glow, 2 more (soften·alpha, glow·alpha).
+ * Those amounts are interpolated across each triangle like the colour is, so an effect fades smoothly with the colour it belongs to.
  */
 
 const FX = 256;
-const CHANNELS = 5;
 
-/** Draws one triangle into rows [rowA, rowB) of the accumulation buffer (sample space, strip-relative rows). */
-function fillTriangle(acc: Float32Array, W: number, rowA: number, rowB: number,
+/** Draws one triangle into rows [rowA, rowB) of the accumulation buffer (sample space, strip-relative rows). `S` is the vertex stride (5 or 7). */
+function fillTriangle(acc: Float32Array, W: number, S: number, rowA: number, rowB: number,
   x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, col: Float32Array, c0: number, c1: number, c2: number): boolean {
   let X0 = Math.round(x0 * FX), Y0 = Math.round(y0 * FX), X1 = Math.round(x1 * FX), Y1 = Math.round(y1 * FX), X2 = Math.round(x2 * FX), Y2 = Math.round(y2 * FX);
   let area = (X1 - X0) * (Y2 - Y0) - (X2 - X0) * (Y1 - Y0);
@@ -35,16 +39,24 @@ function fillTriangle(acc: Float32Array, W: number, rowA: number, rowB: number,
   const ra = col[c0], ga = col[c0 + 1], ba = col[c0 + 2], aa = col[c0 + 3], na = col[c0 + 4];
   const rb = col[c1], gb = col[c1 + 1], bb = col[c1 + 2], ab = col[c1 + 3], nb = col[c1 + 4];
   const rc = col[c2], gc = col[c2 + 1], bc = col[c2 + 2], ac = col[c2 + 3], nc = col[c2 + 4];
+  const wide = S === 7;
+  const sfa = wide ? col[c0 + 5] : 0, gla = wide ? col[c0 + 6] : 0, sfb = wide ? col[c1 + 5] : 0, glb = wide ? col[c1 + 6] : 0, sfc = wide ? col[c2 + 5] : 0, glc = wide ? col[c2 + 6] : 0;
   let drew = false;
   for (let y = minY; y <= maxY; y++) {
     let e0 = r0, e1 = r1, e2 = r2;
     for (let x = minX; x <= maxX; x++) {
       if (e0 + bias0 >= 0 && e1 + bias1 >= 0 && e2 + bias2 >= 0) {
         const l0 = e0 * inv, l1 = e1 * inv, l2 = e2 * inv;
-        const a = l0 * aa + l1 * ab + l2 * ac, o = ((y - rowA) * W + x) * CHANNELS;
+        const a = l0 * aa + l1 * ab + l2 * ac, o = ((y - rowA) * W + x) * S;
         const r = l0 * ra + l1 * rb + l2 * rc, g = l0 * ga + l1 * gb + l2 * gc, b = l0 * ba + l1 * bb + l2 * bc, n = l0 * na + l1 * nb + l2 * nc;
-        if (a >= 0.9999) { acc[o] = r; acc[o + 1] = g; acc[o + 2] = b; acc[o + 3] = a; acc[o + 4] = n; }
-        else { const k = 1 - a; acc[o] = r + acc[o] * k; acc[o + 1] = g + acc[o + 1] * k; acc[o + 2] = b + acc[o + 2] * k; acc[o + 3] = a + acc[o + 3] * k; acc[o + 4] = n + acc[o + 4] * k; }
+        if (a >= 0.9999) {
+          acc[o] = r; acc[o + 1] = g; acc[o + 2] = b; acc[o + 3] = a; acc[o + 4] = n;
+          if (wide) { acc[o + 5] = l0 * sfa + l1 * sfb + l2 * sfc; acc[o + 6] = l0 * gla + l1 * glb + l2 * glc; }
+        } else {
+          const k = 1 - a;
+          acc[o] = r + acc[o] * k; acc[o + 1] = g + acc[o + 1] * k; acc[o + 2] = b + acc[o + 2] * k; acc[o + 3] = a + acc[o + 3] * k; acc[o + 4] = n + acc[o + 4] * k;
+          if (wide) { acc[o + 5] = l0 * sfa + l1 * sfb + l2 * sfc + acc[o + 5] * k; acc[o + 6] = l0 * gla + l1 * glb + l2 * glc + acc[o + 6] * k; }
+        }
         drew = true;
       }
       e0 += A0 * FX; e1 += A1 * FX; e2 += A2 * FX;
@@ -54,7 +66,7 @@ function fillTriangle(acc: Float32Array, W: number, rowA: number, rowB: number,
   return drew;
 }
 
-function drawCell(acc: Float32Array, W: number, rowA: number, rowB: number, ss: number, cell: CellMesh) {
+function drawCell(acc: Float32Array, W: number, S: number, rowA: number, rowB: number, ss: number, cell: CellMesh) {
   if (cell.maxY * ss < rowA - 1 || cell.minY * ss > rowB + 1 || cell.maxX * ss < -1 || cell.minX * ss > W + 1) return;
   const { nu, nv, xy, col } = cell, stride = nu + 1;
   for (let k = 0; k < nv; k++) {
@@ -62,47 +74,105 @@ function drawCell(acc: Float32Array, W: number, rowA: number, rowB: number, ss: 
       const i00 = k * stride + q, i10 = i00 + 1, i01 = i00 + stride, i11 = i01 + 1;
       const ax = xy[i00 * 2] * ss, ay = xy[i00 * 2 + 1] * ss, bx = xy[i10 * 2] * ss, by = xy[i10 * 2 + 1] * ss;
       const cx = xy[i01 * 2] * ss, cy = xy[i01 * 2 + 1] * ss, dx = xy[i11 * 2] * ss, dy = xy[i11 * 2 + 1] * ss;
-      fillTriangle(acc, W, rowA, rowB, ax, ay, bx, by, dx, dy, col, i00 * 5, i10 * 5, i11 * 5);
-      fillTriangle(acc, W, rowA, rowB, ax, ay, dx, dy, cx, cy, col, i00 * 5, i11 * 5, i01 * 5);
+      fillTriangle(acc, W, S, rowA, rowB, ax, ay, bx, by, dx, dy, col, i00 * S, i10 * S, i11 * S);
+      fillTriangle(acc, W, S, rowA, rowB, ax, ay, dx, dy, cx, cy, col, i00 * S, i11 * S, i01 * S);
     }
   }
 }
 
 export interface RenderStats { quads: number; vertices: number; bad: number; ss: number; ms: number }
 
+/** Output of the pixel resolve: straight r, g, b, alpha, then grain, soften and glow amounts. */
+const PX = new Float64Array(7), LOW = new Float64Array(8);
+
+/** Averages the supersamples of output pixel (x, yRow) of the current strip and resolves alpha / base into PX. */
+function resolvePixel(acc: Float32Array, W: number, S: number, ss: number, x: number, yRow: number, base: ArrayLike<number> | null, sceneGrain: number) {
+  let r = 0, g = 0, b = 0, a = 0, n = 0, sf = 0, gl = 0;
+  for (let sy = 0; sy < ss; sy++) for (let sx = 0; sx < ss; sx++) {
+    const o = ((yRow * ss + sy) * W + x * ss + sx) * S;
+    r += acc[o]; g += acc[o + 1]; b += acc[o + 2]; a += acc[o + 3]; n += acc[o + 4];
+    if (S === 7) { sf += acc[o + 5]; gl += acc[o + 6]; }
+  }
+  const inv = 1 / (ss * ss);
+  r *= inv; g *= inv; b *= inv; a *= inv; n *= inv; sf *= inv; gl *= inv;
+  let grain = a > 1e-6 ? n / a : sceneGrain, alpha = a;
+  const covered = a > 1e-6;
+  if (base) { const k = 1 - a; r += base[0] * k; g += base[1] * k; b += base[2] * k; alpha = 1; if (!covered) grain = sceneGrain; }
+  else if (covered) { r /= a; g /= a; b /= a; }
+  PX[0] = r; PX[1] = g; PX[2] = b; PX[3] = alpha; PX[4] = grain; PX[5] = covered ? sf / a : 0; PX[6] = covered ? gl / a : 0;
+}
+
+/** Film grain and dither, then the byte write. r, g, b are straight (not premultiplied). */
+function putPixel(out: Uint8ClampedArray, scene: Scene, w: number, px: number, py: number, r: number, g: number, b: number, alpha: number, grain: number) {
+  if (grain > 0 && alpha > 0) {
+    const seed = scene.seed, amp = grain * grainTone(0.2126 * r + 0.7152 * g + 0.0722 * b);
+    const nz = grainNoise(px, py, seed, scene.look.grainPx) * amp * 0.2;
+    r += nz + (hash2(px + 97, py + 13, seed + 3) - 0.5) * amp * 0.05;
+    g += nz + (hash2(px + 31, py + 71, seed + 5) - 0.5) * amp * 0.05;
+    b += nz + (hash2(px + 53, py + 29, seed + 7) - 0.5) * amp * 0.05;
+  }
+  const d = scene.dither ? ditherAt(px, py) / 255 : 0, o = (py * w + px) * 4;
+  out[o] = (r + d) * 255 + 0.5; out[o + 1] = (g + d) * 255 + 0.5; out[o + 2] = (b + d) * 255 + 0.5; out[o + 3] = alpha * 255 + 0.5;
+}
+
 /** Rasterises a built scene to straight (non-premultiplied) RGBA bytes, w × h. */
 export function rasterizeScene(scene: Scene, ss: 1 | 2): Uint8ClampedArray {
-  const { w, h } = scene, out = new Uint8ClampedArray(w * h * 4);
-  const W = w * ss, rowsPerStrip = Math.max(1, Math.min(h, Math.floor(1_500_000 / (W * ss * CHANNELS / 5 + 1) / ss)));
-  const acc = new Float32Array(W * rowsPerStrip * ss * CHANNELS);
-  const base = scene.base, inv = 1 / (ss * ss), seed = scene.seed;
-  for (let y0 = 0; y0 < h; y0 += rowsPerStrip) {
-    const rows = Math.min(rowsPerStrip, h - y0), rowA = y0 * ss, rowB = (y0 + rows) * ss;
-    acc.fill(0, 0, W * rows * ss * CHANNELS);
-    for (const cell of scene.cells) drawCell(acc, W, rowA, rowB, ss, cell);
+  const { w, h, stride: S, look } = scene, out = new Uint8ClampedArray(w * h * 4);
+  const W = w * ss, rowsPerStrip = Math.max(1, Math.min(h, Math.floor(1_500_000 / (W * ss * S / 5 + 1) / ss)));
+  const acc = new Float32Array(W * rowsPerStrip * ss * S);
+  const base = scene.base;
+  /** paints the scene strip by strip (bounded memory) and hands every finished strip to `each` */
+  const strips = (each: (y0: number, rows: number) => void) => {
+    for (let y0 = 0; y0 < h; y0 += rowsPerStrip) {
+      const rows = Math.min(rowsPerStrip, h - y0), rowA = y0 * ss, rowB = (y0 + rows) * ss;
+      acc.fill(0, 0, W * rows * ss * S);
+      for (const cell of scene.cells) drawCell(acc, W, S, rowA, rowB, ss, cell);
+      each(y0, rows);
+    }
+  };
+
+  // Soften and Glow need a blurred copy of the finished picture. It is blurred on a shrunken copy (cheap and memory-bounded) that a first
+  // pass over the strips collects; the second pass below then blends it back in. Only scenes that use those two effects pay for the first pass.
+  let softLow: LowRes | null = null, glowLow: LowRes | null = null;
+  if (S === 7 && (look.softenSigma > 0 || look.glowSigma > 0)) {
+    const kS = lowFactor(look.softenSigma), kG = lowFactor(look.glowSigma);
+    if (look.softenSigma > 0) softLow = makeLow(w, h, kS);
+    if (look.glowSigma > 0) glowLow = makeLow(w, h, kG);
+    strips((y0, rows) => {
+      for (let y = 0; y < rows; y++) for (let x = 0; x < w; x++) {
+        resolvePixel(acc, W, S, ss, x, y, base, scene.grain);
+        // premultiplied colour (a base colour makes the picture opaque)
+        const al = PX[3], r = base ? PX[0] : PX[0] * al, g = base ? PX[1] : PX[1] * al, b = base ? PX[2] : PX[2] * al, py = y0 + y;
+        if (softLow) { const o = (((py / kS) | 0) * softLow.w + ((x / kS) | 0)) * 4, d = softLow.data; d[o] += r; d[o + 1] += g; d[o + 2] += b; d[o + 3] += al; }
+        if (glowLow) { const o = (((py / kG) | 0) * glowLow.w + ((x / kG) | 0)) * 4, d = glowLow.data; d[o] += r; d[o + 1] += g; d[o + 2] += b; d[o + 3] += al; }
+      }
+    });
+    if (softLow) { averageLow(softLow, w, h); softLow.data = blurImage(softLow.data, softLow.w, softLow.h, 4, look.softenSigma / kS); }
+    if (glowLow) { averageLow(glowLow, w, h); brightPass(glowLow); glowLow.data = blurImage(glowLow.data, glowLow.w, glowLow.h, 4, look.glowSigma / kG); }
+  }
+
+  strips((y0, rows) => {
     for (let y = 0; y < rows; y++) {
+      const py = y0 + y;
       for (let x = 0; x < w; x++) {
-        let r = 0, g = 0, b = 0, a = 0, n = 0;
-        for (let sy = 0; sy < ss; sy++) for (let sx = 0; sx < ss; sx++) {
-          const o = ((y * ss + sy) * W + x * ss + sx) * CHANNELS;
-          r += acc[o]; g += acc[o + 1]; b += acc[o + 2]; a += acc[o + 3]; n += acc[o + 4];
+        resolvePixel(acc, W, S, ss, x, y, base, scene.grain);
+        let r = PX[0], g = PX[1], b = PX[2];
+        const alpha = PX[3], sf = PX[5], gl = PX[6];
+        if (softLow && sf > 0.001 && alpha > 1e-4) {
+          sampleLow(softLow, x, py, LOW);
+          const a = LOW[3];
+          if (a > 1e-4) { const k = 1 / a; r += (LOW[0] * k - r) * sf; g += (LOW[1] * k - g) * sf; b += (LOW[2] * k - b) * sf; }
         }
-        r *= inv; g *= inv; b *= inv; a *= inv; n *= inv;
-        let grain = a > 1e-6 ? n / a : scene.grain, alpha = a;
-        if (base) { const k = 1 - a; r += base[0] * k; g += base[1] * k; b += base[2] * k; alpha = 1; if (a < 1e-6) grain = scene.grain; }
-        else if (a > 1e-6) { r /= a; g /= a; b /= a; }
-        const px = x, py = y0 + y;
-        if (grain > 0 && alpha > 0) {
-          const nz = (hash2(px, py, seed) + hash2(px, py, seed + 1) - 1) * grain * 0.2;
-          r += nz + (hash2(px + 97, py + 13, seed + 3) - 0.5) * grain * 0.05;
-          g += nz + (hash2(px + 31, py + 71, seed + 5) - 0.5) * grain * 0.05;
-          b += nz + (hash2(px + 53, py + 29, seed + 7) - 0.5) * grain * 0.05;
+        if (glowLow && gl > 0.001 && alpha > 1e-4) {
+          sampleLow(glowLow, x, py, LOW);
+          const k = gl * GLOW_GAIN, br = LOW[0] * k, bg = LOW[1] * k, bb = LOW[2] * k;
+          // screen blend: light is added without ever pushing a channel past white
+          r = 1 - (1 - r) * (1 - (br > 1 ? 1 : br)); g = 1 - (1 - g) * (1 - (bg > 1 ? 1 : bg)); b = 1 - (1 - b) * (1 - (bb > 1 ? 1 : bb));
         }
-        const d = scene.dither ? ditherAt(px, py) / 255 : 0, o = (py * w + px) * 4;
-        out[o] = (r + d) * 255 + 0.5; out[o + 1] = (g + d) * 255 + 0.5; out[o + 2] = (b + d) * 255 + 0.5; out[o + 3] = alpha * 255 + 0.5;
+        putPixel(out, scene, w, x, py, r, g, b, alpha, PX[4]);
       }
     }
-  }
+  });
   return out;
 }
 

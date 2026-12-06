@@ -1,6 +1,7 @@
 import { Switch, Seg } from '../../shared/controls';
 import { DEFAULT_OUTPUT, outputOf, type OutputSettings } from '../engine/model';
 import { useStore } from '../engine/store';
+import { usesNet } from '../net/bridge';
 import { useStudio } from './ui';
 
 const W_UNITS = ['%', 'px', 'vw', 'rem', 'em', 'auto'] as const;
@@ -13,6 +14,7 @@ export default function OutputSettingsForm({ variant = 'full' }: { variant?: 'fu
   const o = outputOf(project);
   const set = (patch: Partial<OutputSettings>, key = 'out') => store.update(p => ({ ...p, output: { ...outputOf(p), ...patch } }), { coalesce: key });
   const num = (v: string) => Math.max(0, Number(v) || 0);
+  const hasGridMesh = project.layers.some(layer => usesNet(layer));
   return <div className="gs-outform" data-testid="output-settings">
     <div className="field-label">Selector type</div>
     <Seg value={o.selectorType} label="Selector type" options={[{ id: 'class', label: 'Class' }, { id: 'id', label: 'ID' }, { id: 'attribute', label: 'Attribute' }]} onChange={v => set({ selectorType: v, selector: v === 'attribute' && !o.selector.startsWith('data-') ? 'data-gradient' : o.selector })} testId="out-type" />
@@ -65,6 +67,13 @@ export default function OutputSettingsForm({ variant = 'full' }: { variant?: 'fu
       {!o.responsive && <Seg value={o.height.prop} label="Height property" options={[{ id: 'min-height', label: 'min-height' }, { id: 'height', label: 'height' }]} onChange={v => set({ height: { ...o.height, prop: v } })} testId="out-heightprop" />}
     </>}
     </>}
+    {hasGridMesh && <div>
+      <div className="field-label">Grid mesh in code</div>
+      <Seg value={o.gridMeshExport} label="Grid mesh in code" options={[{ id: 'code', label: 'Code' }, { id: 'baked', label: 'Baked image' }]} onChange={v => set({ gridMeshExport: v })} testId="out-grid-mesh" />
+      <small className="gs-bar-hint">{o.gridMeshExport === 'code'
+        ? 'Code: a small script draws the mesh from its node data. No image in the export, always sharp, animated deformations keep playing.'
+        : 'Baked image: the mesh is embedded as a PNG. Works without any script, but it is an image, not code.'} Flat CSS and SVG always use the baked image.</small>
+    </div>}
     <Switch label="Comments in code" checked={o.comments} onChange={v => set({ comments: v })} testId="out-comments" />
     <button type="button" className="btn wide" onClick={() => set({ ...DEFAULT_OUTPUT }, 'out-reset')}>{variant === 'full' ? 'Reset naming &amp; size' : 'Reset names'}</button>
   </div>;

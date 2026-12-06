@@ -14,6 +14,7 @@ import { textMaskDataUri } from './text';
 import { halftoneBake, usesHalftone } from '../halftone/bridge';
 import { usesNet } from '../net/bridge';
 import { netBakeUri } from '../net/canvas';
+import { netCanvasCss, netCanvasHtml, netScript, usesNetCode } from '../net/netExport';
 import { rasterizeMeshLayer } from './meshField';
 
 /* ═══════════════════════════ CSS generation ═══════════════════════════
@@ -137,7 +138,7 @@ export function gradientFn(layer: GradientLayer, project: GradientProject, o: { 
 /** One CSS <image> of a layer. A mesh layer has one per point; grain is a single tiled data-URI. */
 export interface ImageItem { text: string; parts?: GradientParts; label: string; size?: string; position?: string }
 
-export function layerImages(layer: GradientLayer, project: GradientProject, o: { alphaMul?: number; flat?: boolean; cls?: string; live?: boolean } = {}): ImageItem[] {
+export function layerImages(layer: GradientLayer, project: GradientProject, o: { alphaMul?: number; flat?: boolean; cls?: string; live?: boolean; netCode?: boolean } = {}): ImageItem[] {
   // halftone: the live preview paints it on a canvas; every other output carries a still-frame SVG of the same geometry
   if (usesHalftone(layer)) {
     if (o.live) return [{ text: 'none', label: 'Halftone (live canvas)' }];
@@ -145,9 +146,11 @@ export function layerImages(layer: GradientLayer, project: GradientProject, o: {
     const raster = source ? rasterizeMeshLayer(source, project.canvas.w, project.canvas.h) : undefined;
     return [{ text: `url("${halftoneBake(layer.halftone!, project.canvas, raster, raster?.key).uri}")`, size: '100% 100%', label: 'Halftone (baked SVG)' }];
   }
-  // grid mesh (structured net): the live preview paints it on a canvas; every other output carries the same surface as a baked image
+  // grid mesh (structured net): the live preview paints it on a canvas, a code export paints it with the page script (a <canvas>
+  // inside the layer, see netExport.ts); every other output carries the same surface as a baked image
   if (usesNet(layer)) {
     if (o.live) return [{ text: 'none', label: 'Grid mesh (live canvas)' }];
+    if (o.netCode) return [{ text: 'none', label: 'Grid mesh (code, painted by the page script)' }];
     return [{ text: `url("${netBakeUri(layer.net!, project.canvas)}")`, size: '100% 100%', label: 'Grid mesh (baked image)' }];
   }
   if (o.flat && usesMeshField(layer)) return [{ text: `url("${meshFieldBakeUri(layer, project.canvas)}")`, size: '100% 100%', label: 'Smooth mesh field (baked image)' }];
@@ -288,7 +291,9 @@ export function layerCss(layer: GradientLayer, project: GradientProject, o: Laye
   const anim = animationCss(layer, project, key);
   const decls: string[] = [];
   if (bleed > 0) decls.push(`inset: -${r2(bleed * 100, 1)}%`);
-  const items = layerImages(layer, project, { cls: key, live: o.live });
+  // grid mesh exported as code: the layer holds a <canvas> that the page script paints, so it has no background image of its own
+  const netCode = !o.live && usesNetCode(layer, project);
+  const items = layerImages(layer, project, { cls: key, live: o.live, netCode });
   const meshCtx = layer.type === 'mesh' ? makeCtx(layer, project, { cls: key }) : null;
   if (layer.type === 'mesh' && layer.mesh.base && !layer.text) decls.push(`background-color: ${layer.mesh.base}`);
   decls.push('contain: layout');
@@ -307,10 +312,10 @@ export function layerCss(layer: GradientLayer, project: GradientProject, o: Laye
   const texture = layer.texture.enabled ? textureOverlay(layer.texture) : undefined;
   if (texture?.rotation) decls.push('overflow: hidden');
   if (layer.solidColor !== undefined && !layer.text) decls.push(`background-color: ${layer.solidColor}`);
-  else if (layer.text) decls.push('background-image: none');
+  else if (layer.text || netCode) decls.push('background-image: none');
   else if (layer.type !== 'mesh' && o.pretty) decls.push(`background-image:\n${items.map((it, i) => `${o.comments && items.length > 1 ? `    /* ${i + 1} · ${it.label} */\n` : ''}    ${it.parts ? formatGradient(it.parts, '    ') : it.text}`).join(',\n')}`);
   else if (layer.type !== 'mesh') decls.push(`background-image: ${items.map(i => i.text).join(', ')}`);
-  if (usesHalftone(layer) || usesNet(layer)) {
+  if (usesHalftone(layer) || (usesNet(layer) && !netCode)) {
     // the baked SVG / grid mesh image is canvas-sized: when a blur makes the layer box larger than the canvas, keep it centred at canvas size
     const share = r2(100 / s, 3);
     decls.push(`background-size: ${bleed > 0 ? `${share}% ${share}%` : '100% 100%'}`, 'background-repeat: no-repeat', 'background-position: center');
@@ -328,6 +333,7 @@ export function layerCss(layer: GradientLayer, project: GradientProject, o: Laye
   }
   const head = o.pretty && o.comments ? `/* ${cls.replace(/^.*-(\d+)$/, '$1')} · ${layer.name}${bleed > 0 ? ' (blurred layers extend past the edge so the blur stays full)' : ''} */\n` : '';
   let css = `${head}${o.rootSel} .${cls} {\n${decls.map(d => `  ${d};`).join('\n')}\n}`;
+  if (netCode) css += `\n\n${netCanvasCss(`${o.rootSel} .${cls}`, bleed)}`;
   if (usesMeshField(layer)) css += `\n\n${meshFieldCanvasCss(`${o.rootSel} .${cls}`)}`;
   else if (layer.type === 'mesh' && meshCtx && !layer.text) {
     const points = layer.mesh.points.map((point, index) => {
@@ -435,6 +441,7 @@ export function selectorFor(project: GradientProject) {
 export function layerInnerHtml(l: GradientLayer, project: GradientProject, animationKey?: string, animationScale = 1): string {
   if (l.text) return `<span class="g-text">${htmlEscape(l.text.content)}</span>`;
   if (usesMeshField(l)) return meshFieldCanvasHtml(l, project.canvas, animationKey ? { key: animationKey, scale: animationScale } : undefined);
+  if (usesNetCode(l, project)) return netCanvasHtml(l, project.canvas);
   if (l.type === 'mesh') return [...l.mesh.points].map((point, index) => ({ point, index })).reverse().map(({ index }) => `<i class="mesh-point-${index}"></i>`).join('');
   return '';
 }
@@ -467,7 +474,7 @@ export function layeredOutput(project: GradientProject, build: LayeredBuildOptio
     ? backgroundRootCss(project, root.sel, { comments: out.comments, staged: false, prefix })
     : build.overlay ? overlayRootCss(project, root.sel, { comments: out.comments, staged: false, prefix }) : rootCss(project, o);
   const css = [percentHeightHost, rootRules, ...[...visible].reverse().map(l => layerCss(l, project, o)), ...(anyAnim ? [`${out.comments ? '/* Respect reduced-motion preferences */\n' : ''}@media (prefers-reduced-motion: reduce) {\n  ${root.sel} .${prefix} { animation: none; }\n}`] : [])].filter(Boolean).join('\n\n');
-  const script = meshFieldScript(project);
+  const script = [meshFieldScript(project), netScript(project)].filter(Boolean).join('\n\n');
   return { html, css, script, all: `${html}\n\n<style>\n${css.split('\n').map(x => (x ? `  ${x}` : x)).join('\n')}\n</style>${script ? `\n\n<script>\n${script}\n</script>` : ''}` };
 }
 
@@ -491,7 +498,7 @@ function flatten(layer: GradientLayer, warnings: string[], flatTexture: boolean)
     return l;
   }
   if (usesNet(l)) {
-    warnings.push(`${name}: the grid mesh is exported as a baked image (the live editable surface and its animated deformations are part of the studio, not of CSS output)`);
+    warnings.push(`${name}: the grid mesh is a baked image in flat CSS; layered output can paint it as code instead (no image, always sharp, animated deformations keep playing)`);
     if (t.rotate || t.x || t.y || t.scale !== 1 || t.skewX || t.skewY) warnings.push(`${name}: transforming a grid mesh needs layered output`);
     l.transform = { x: 0, y: 0, scale: 1, rotate: 0, skewX: 0, skewY: 0 };
     return l;

@@ -5,6 +5,7 @@ import { backgroundHostCss, backgroundProject, overlayHostCss, overlayProject, s
 import type { GradientProject } from './model';
 import { outputOf } from './model';
 import { stagedLayeredOutput, usesScaledStage } from './stageOutput';
+import { hasNetCode } from '../net/netExport';
 import { ZipWriter } from '../export/zip';
 
 export type WebsiteTag = 'section' | 'div' | 'article' | 'header' | 'main' | 'aside' | 'figure';
@@ -347,6 +348,11 @@ ${css}`;
   const exportedHtml = (mode === 'website' || sectionLayer) && javascript && websiteFileNames
     ? `${html}\n<script src="${escapeHtml(websiteFileNames.javascript)}" defer></script>`
     : html;
+  // a grid mesh exported as code has no image behind it: say what paints it and how to get the image version instead
+  const meshNote = hasNetCode(project)
+    ? '\n## Grid mesh\n\nThe grid mesh is not an image. Each mesh layer is a `<canvas class="net-mesh" data-sf-net="…">` that carries the mesh as data (nodes, colours, handles and effects), and the script in this export draws it with the same renderer the studio uses, at the canvas\'s real pixel size (sharp on any screen). Animated deformations keep playing, off the main thread where the browser allows it; with `prefers-reduced-motion` the mesh is drawn once. Keep the script together with the HTML.\n\nNeed the mesh to appear without any script? In ShapeForge, set **Output settings → Grid mesh in code → Baked image** and export again: the mesh is then embedded as a PNG.\n'
+    : '';
+  const withNote = (readme: string) => (meshNote ? `${readme.replace(/\s+$/, '')}\n${meshNote}` : readme);
   const files: Record<string, string> = sectionLayer && websiteFileNames
     ? {
       [websiteFileNames.html]: exportedHtml,
@@ -354,9 +360,9 @@ ${css}`;
       ...(javascript ? { [websiteFileNames.javascript]: javascript } : {}),
       ...(effectJson ? { [websiteFileNames.effectJson]: effectJson } : {}),
       'demo.html': background ? makeBackgroundDemo(title, html, css, javascript) : makeOverlayDemo(title, html, css, javascript),
-      'README.md': background
+      'README.md': withNote(background
         ? makeBackgroundReadme(websiteFileNames, rootSelector, !!javascript, activeTrailFx, hostSelector)
-        : makeOverlayReadme(websiteFileNames, rootSelector, !!javascript, hostSelector),
+        : makeOverlayReadme(websiteFileNames, rootSelector, !!javascript, hostSelector)),
     }
     : mode === 'website'
     && websiteFileNames
@@ -365,7 +371,7 @@ ${css}`;
       [websiteFileNames.css]: css,
       ...(javascript ? { [websiteFileNames.javascript]: javascript } : {}),
       ...(effectJson ? { [websiteFileNames.effectJson]: effectJson } : {}),
-      'README.md': makeReadme(mode, !!javascript, activeTrailFx, websiteFileNames, !!staged),
+      'README.md': withNote(makeReadme(mode, !!javascript, activeTrailFx, websiteFileNames, !!staged)),
     }
     : {
       'index.html': makeLinkedHtml(title, html, !!javascript),
@@ -373,7 +379,7 @@ ${css}`;
       'style.css': css,
       ...(javascript ? { 'script.js': javascript } : {}),
       ...(effectJson ? { 'effect.json': effectJson } : {}),
-      'README.md': makeReadme(mode, !!javascript, activeTrailFx, null, !!staged),
+      'README.md': withNote(makeReadme(mode, !!javascript, activeTrailFx, null, !!staged)),
     };
 
   return { html: exportedHtml, css, javascript, effectJson, allInOneHtml, files, websiteFileNames };

@@ -43,6 +43,7 @@ function NetOverlay(p: OverlayProps) {
       out.push(<g key={key} transform={`translate(${P.x} ${P.y})`} data-testid={`ns-node-${r}-${c}`}>
         <g style={INV} className={`ns-node${selected ? ' sel' : ''}${primary ? ' primary' : ''}${n.locked ? ' locked' : ''}${n.hidden ? ' hid' : ''}${p.hoverNode === key ? ' hot' : ''}`}>
           {selected && <circle r={13} className="ns-node-halo" />}
+          {n.fx && <circle r={10.5} fill="none" stroke="#fff" strokeOpacity={0.9} strokeWidth={1.5} strokeDasharray="2.6 2.6" pointerEvents="none" data-testid={`ns-fx-ring-${r}-${c}`} />}
           {n.locked ? <rect x={-6.5} y={-6.5} width={13} height={13} rx={3} className="ns-dot" style={{ fill: n.color }} /> : <circle r={7} className="ns-dot" style={{ fill: n.color }} />}
           {n.locked && <path d="M-2.6 0.4h5.2M0 -2.6v5.2" className="ns-lockmark" />}
         </g>

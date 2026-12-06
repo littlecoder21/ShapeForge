@@ -13,6 +13,7 @@ import { NET_TABS, type NetTab } from './netUi';
 import NetColorPanel from './NetColorPanel';
 import NetConvertPanel from './NetConvertPanel';
 import NetDeformPanel from './NetDeformPanel';
+import NetFxPanel from './NetFxPanel';
 import NetNodePanel from './NetNodePanel';
 import NetPresetPanel from './NetPresetPanel';
 import NetRegionPanel from './NetRegionPanel';
@@ -54,7 +55,8 @@ export function NetBody() {
 
 function FxTab({ layerId }: { layerId: string }) {
   return <>
-    <Section title="Effects" hint="whole layer — local effects live under Regions"><EffectsPanel layerId={layerId} /></Section>
+    <NetFxPanel />
+    <Section title="Effects" hint="whole layer — local effects live under Regions" open={false}><EffectsPanel layerId={layerId} /></Section>
     <Section title="Texture" open={false}><TexturePanel layerId={layerId} /></Section>
     <Section title="Layer animation" open={false}><AnimationPanel layerId={layerId} /></Section>
   </>;
@@ -102,6 +104,8 @@ function MeshTab({ net, p }: { net: NetMesh; p: NetPanelCtx }) {
     </Section>
 
     <Section title="Editing aids" open={false}>
+      <Switch label="Smooth dragging" checked={st.smoothDrag} onChange={v => ui.set({ smoothDrag: v })} testId="ns-smooth-drag" />
+      <p className="hint">Nodes, handles and bent edges glide after the pointer and settle exactly where you let go. Turn it off for a 1:1 drag.</p>
       <Switch label="Snap to other nodes and canvas guides" checked={st.snapNodes} onChange={v => ui.set({ snapNodes: v })} testId="ns-snap-nodes" />
       <Switch label="Snap to a grid" checked={st.snapGrid} onChange={v => ui.set({ snapGrid: v })} testId="ns-snap-grid" />
       <Seg label="Grid step" value={st.snapStep} options={[1, 2.5, 5, 10].map(v => ({ id: v, label: `${v}%` }))} onChange={v => ui.set({ snapStep: v })} />

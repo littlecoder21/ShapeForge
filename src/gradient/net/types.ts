@@ -32,9 +32,22 @@ export const HUE_PATH_LABEL: Readonly<Record<HuePath, string>> = { shortest: 'Sh
 
 export type EdgeMode = 'curve' | 'linear';
 
+/** Effects a node can carry, as an amount of 0…1 each. Every amount is interpolated across the mesh exactly like the node's colour, so an
+ *  effect follows the colour regions and fades softly through the blends instead of stopping at the outline of a cell or region. */
+export const NODE_FX_KEYS = ['grain', 'soften', 'glow'] as const;
+export type NodeFxKey = (typeof NODE_FX_KEYS)[number];
+export type NodeFx = Partial<Record<NodeFxKey, number>>;
+export const NODE_FX_INFO: Readonly<Record<NodeFxKey, { label: string; hint: string }>> = {
+  grain: { label: 'Grain', hint: 'Film grain. It stays calmer in deep shadows and bright highlights, so dark colours do not turn speckled.' },
+  soften: { label: 'Soften', hint: 'Melts the finest detail (folds, texture, grain) where this colour is.' },
+  glow: { label: 'Glow', hint: 'A soft bloom of the bright parts of this colour into its surroundings.' },
+};
+
 export interface NetNode {
   x: number; y: number;
   color: string; alpha: number;
+  /** effect amounts that travel with this node's colour (see NODE_FX_KEYS) */
+  fx?: NodeFx;
   /** handle vectors relative to the node (canvas %); ignored while `mode` is 'auto' */
   h: Record<HandleDir, Vec2>;
   mode: HandleMode;
@@ -54,7 +67,11 @@ export interface NetEdgeSettings { mode?: EdgeMode }
 
 /** Colour grading that can be applied locally (cell or region). Absent fields mean "unchanged". */
 export interface NetGrade { brightness?: number; contrast?: number; saturation?: number; hue?: number; gamma?: number; grain?: number }
-export interface NetEffect { id: string; type: string; enabled: boolean; params: Record<string, number>; opacity?: number }
+export interface NetEffect {
+  id: string; type: string; enabled: boolean; params: Record<string, number>; opacity?: number;
+  /** Export only, never stored: the effect's canvas filter with its px lengths at project scale (an exported page has no effect registry). */
+  filter?: string;
+}
 /** Optional per-cell overrides; a cell with no overrides has no entry at all. Everything else is inherited from the mesh.
  *  (Surface shape and colour tangents are deliberately not per-cell: they live on nodes and edges, which neighbouring cells share,
  *  so a cell can never open a seam against its neighbours.) */
@@ -124,6 +141,18 @@ export interface NetColor {
   grain: number; dither: boolean;
 }
 
+/** Mesh-wide character of the node effects. Only the values that differ from DEFAULT_NET_FX are stored. */
+export interface NetFx {
+  /** how far an effect reaches into the colour blends: 0 hugs the node colour, 0.5 follows the colour blend exactly, 1 carries a weak effect far into the blends */
+  reach: number;
+  /** grain size: 1 = finest (a pixel on a 1200 px wide canvas) … 8 = coarse */
+  grainSize: number;
+  /** blur radius of Soften, % of the canvas width */
+  softenSize: number;
+  /** spread of Glow, % of the canvas width */
+  glowSize: number;
+}
+
 export interface NetMesh {
   v: 1;
   /** id counter (stable, deterministic ids) */
@@ -137,6 +166,8 @@ export interface NetMesh {
   deform: NetDeform[];
   surface: NetSurface;
   color: NetColor;
+  /** look of the node effects; absent = defaults */
+  fx?: Partial<NetFx>;
   /** solid colour under the mesh; '' = transparent */
   base: string;
   seed: number;
@@ -147,6 +178,10 @@ export const DEFAULT_NET_COLOR: Readonly<NetColor> = Object.freeze({
   space: 'oklab', huePath: 'shortest', smooth: 1, tension: 0, spread: 1, overshoot: 0,
   brightness: 0, contrast: 1, saturation: 1, gamma: 1, hue: 0, grain: 0, dither: true,
 });
+
+export const DEFAULT_NET_FX: Readonly<NetFx> = Object.freeze({ reach: 0.5, grainSize: 1, softenSize: 1.5, glowSize: 7 });
+/** The effect look of a mesh with every default filled in. */
+export const netFxOf = (net: Pick<NetMesh, 'fx'>): NetFx => ({ ...DEFAULT_NET_FX, ...net.fx });
 
 export const nodeKey = (rowId: string, colId: string) => `${rowId}:${colId}`;
 export const cellKey = (rowId: string, colId: string) => `${rowId}|${colId}`;

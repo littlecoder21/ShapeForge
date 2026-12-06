@@ -1,6 +1,7 @@
 import { flatOutput, layeredOutput, needsLayered, selectorFor } from '../../gradient/engine/css';
 import type { GradientProject } from '../../gradient/engine/model';
 import { projectSvgParts } from '../../gradient/engine/svg';
+import { withBakedGridMesh } from '../../gradient/net/netExport';
 import { fmt } from './geometry';
 import type { Box } from './geometry';
 
@@ -32,7 +33,8 @@ export function paintCss(paint: ShapePaint, ratio: string, clip: string) {
     const body = flat.properties.split('\n').map(l => `  ${l}`).join('\n');
     return { html: '<div class="shape"></div>', css: `.shape {\n  width: 100%;\n  aspect-ratio: ${ratio};\n  ${clip}\n${body}\n}` };
   }
-  const layered = layeredOutput(project), root = selectorFor(project);
+  // shape paints carry no page script, so a grid mesh stays a baked image here
+  const layered = layeredOutput(withBakedGridMesh(project)), root = selectorFor(project);
   const inner = layered.html.split('\n').map(l => `  ${l}`).join('\n');
   return {
     html: `<div class="shape">\n${inner}\n</div>`,

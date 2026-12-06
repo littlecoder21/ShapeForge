@@ -2,8 +2,8 @@ import { FIELD_SPACES } from '../engine/colorScience';
 import { parseColor } from '../engine/color';
 import { clamp, r3 } from './geometry';
 import {
-  DEFAULT_NET_COLOR, DEFAULT_SURFACE, DEFORM_KINDS, HANDLE_DIRS, HANDLE_MODES, HUE_PATHS, cellKey, nodeKey,
-  type HandleDir, type NetCell, type NetColor, type NetDeform, type NetEdgeSettings, type NetEffect, type NetGrade, type NetMesh, type NetNode, type NetRegion, type NetSurface, type Vec2,
+  DEFAULT_NET_COLOR, DEFAULT_NET_FX, DEFAULT_SURFACE, DEFORM_KINDS, HANDLE_DIRS, HANDLE_MODES, HUE_PATHS, NODE_FX_KEYS, cellKey, nodeKey,
+  type HandleDir, type NetCell, type NetColor, type NetDeform, type NetEdgeSettings, type NetEffect, type NetFx, type NetGrade, type NetMesh, type NetNode, type NetRegion, type NetSurface, type NodeFx, type Vec2,
 } from './types';
 
 /* Validation / repair for net meshes loaded from a project file, a preset or the clipboard.
@@ -57,6 +57,29 @@ export function normalizeEffects(raw: unknown, net: NetMesh): NetEffect[] {
   return out;
 }
 
+/** Effect amounts of a node: 0…1 each, zero amounts are dropped, no amounts at all returns undefined. */
+export function normalizeNodeFx(raw: unknown): NodeFx | undefined {
+  const r = obj(raw), out: NodeFx = {};
+  for (const k of NODE_FX_KEYS) {
+    if (r[k] === undefined) continue;
+    const v = Math.round(num(r[k], 0, 1, 0) * 1000) / 1000;
+    if (v > 0) out[k] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** The look of the node effects. Only values that differ from the defaults are kept; all defaults returns undefined. */
+export function normalizeNetFx(raw: unknown): Partial<NetFx> | undefined {
+  const r = obj(raw), d = DEFAULT_NET_FX, out: Partial<NetFx> = {};
+  const take = (k: keyof NetFx, lo: number, hi: number) => {
+    if (r[k] === undefined) return;
+    const v = Math.round(num(r[k], lo, hi, d[k]) * 1000) / 1000;
+    if (Math.abs(v - d[k]) > 1e-9) out[k] = v;
+  };
+  take('reach', 0, 1); take('grainSize', 1, 8); take('softenSize', 0.2, 6); take('glowSize', 1, 20);
+  return Object.keys(out).length ? out : undefined;
+}
+
 function normalizeNode(raw: unknown, fb: { x: number; y: number; color: string }): NetNode | null {
   const r = obj(raw);
   if (!Object.keys(r).length) return null;
@@ -72,6 +95,8 @@ function normalizeNode(raw: unknown, fb: { x: number; y: number; color: string }
   if (r.influence !== undefined) node.influence = num(r.influence, 0, 2, 1);
   if (r.dominance !== undefined) node.dominance = num(r.dominance, 0.25, 4, 1);
   if (r.tension !== undefined) node.tension = num(r.tension, 0, 2, 1);
+  const fx = normalizeNodeFx(r.fx);
+  if (fx) node.fx = fx;
   if (r.locked === true) node.locked = true;
   if (r.hidden === true) node.hidden = true;
   if (typeof r.label === 'string' && r.label.trim()) node.label = r.label.trim().slice(0, 40);
@@ -129,6 +154,8 @@ export function normalizeNet(raw: unknown): NetMesh | null {
     base: r.base === '' ? '' : hexOf(r.base, ''), seed: Math.round(num(r.seed, 0, 1e6, 1)),
   };
   if (net.name === undefined) delete net.name;
+  const look = normalizeNetFx(r.fx);
+  if (look) net.fx = look;
   const nr = rows.length, nc = cols.length;
   let present = 0;
   rows.forEach((rid, ri) => cols.forEach((cid, ci) => {

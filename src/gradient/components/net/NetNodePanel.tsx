@@ -1,8 +1,9 @@
 import { NumField, Section, Seg, Switch } from '../../../shared/controls';
 import { ALIGN_MODES, moveNodes, patchNodes, selectionBounds, transformNodes } from '../../net/edit';
+import { fxAmount, setNodeFx, similarNodes } from '../../net/fx';
 import { handleHasEdge, indexOfKey, resolveGrid } from '../../net/grid';
 import { dragHandle, setHandleEnabled } from '../../net/handles';
-import { HANDLE_DIRS, HANDLE_LABEL, HANDLE_MODES, HANDLE_MODE_INFO } from '../../net/types';
+import { HANDLE_DIRS, HANDLE_LABEL, HANDLE_MODES, HANDLE_MODE_INFO, NODE_FX_INFO, NODE_FX_KEYS } from '../../net/types';
 import { ColorInput, Empty } from '../ui';
 import { Btn, Num, Row, useNetPanel } from './netHooks';
 
@@ -10,7 +11,7 @@ const ALIGN_LABEL = { left: 'Left', centerX: 'Centre', right: 'Right', top: 'Top
 
 /** Node inspector: position, colour, the four handles, colour flow, lock / hide, align, copy / paste. Edits apply to the whole selection. */
 export default function NetNodePanel() {
-  const { net, st, edit, actions, frame, announce } = useNetPanel();
+  const { net, st, edit, actions, frame, announce, ui } = useNetPanel();
   if (!net) return null;
   const keys = [...st.nodes].filter(k => net.nodes[k]);
   const key = st.primary && net.nodes[st.primary] ? st.primary : keys[keys.length - 1];
@@ -69,6 +70,18 @@ export default function NetNodePanel() {
       <p className="hint">Influence widens or narrows how far the colour flows into neighbouring cells. Dominance makes it win more of the blend. Tension lengthens or shortens this node’s handles.</p>
     </Section>
 
+    <Section title="Colour effects" hint="grain · soften · glow" open={false}>
+      {NODE_FX_KEYS.map(k => {
+        const { value, mixed } = fxAmount(net, keys, k);
+        return <div key={k} title={NODE_FX_INFO[k].hint}>
+          <Num label={mixed ? `${NODE_FX_INFO[k].label} (mixed)` : NODE_FX_INFO[k].label} value={Math.round(value * 100)} min={0} max={100} step={1} unit="%" def={0}
+            set={v => edit(n => setNodeFx(n, keys, { [k]: v / 100 }), `net-fx-${k}`)} testId={`ns-node-fx-${k}`} />
+        </div>;
+      })}
+      <Btn wide onClick={() => ui.selectNodes(similarNodes(net, key))} title="Select every node whose colour is close to this one, to give them the same effects">Select similar colours</Btn>
+      <p className="hint">The effect travels with the colour and fades softly through the blends. Palette picking and the look of the effects are in the Effects tab.</p>
+    </Section>
+
     <Section title="State" open={false}>
       <Switch label="Locked (cannot be dragged)" checked={!!node.locked} onChange={v => actions.setLocked(v, keys)} testId="ns-node-lock" />
       <Switch label="Hide controls on canvas" checked={!!node.hidden} onChange={v => actions.setHidden(v, keys)} testId="ns-node-hide" />
@@ -78,7 +91,7 @@ export default function NetNodePanel() {
 
     <Section title="Copy & paste settings" open={false}>
       <Row><Btn onClick={() => actions.copySettings()} testId="ns-copy">Copy</Btn><Btn onClick={() => actions.pasteSettings()} disabled={!st.clip} testId="ns-paste">Paste all</Btn></Row>
-      <Row><Btn onClick={() => actions.pasteSettings(['color'])} disabled={!st.clip}>Colour only</Btn><Btn onClick={() => actions.pasteSettings(['handles'])} disabled={!st.clip}>Handles only</Btn><Btn onClick={() => actions.pasteSettings(['colorFlow'])} disabled={!st.clip}>Flow only</Btn></Row>
+      <Row><Btn onClick={() => actions.pasteSettings(['color'])} disabled={!st.clip}>Colour only</Btn><Btn onClick={() => actions.pasteSettings(['handles'])} disabled={!st.clip}>Handles only</Btn><Btn onClick={() => actions.pasteSettings(['colorFlow'])} disabled={!st.clip}>Flow only</Btn><Btn onClick={() => actions.pasteSettings(['effects'])} disabled={!st.clip}>Effects only</Btn></Row>
     </Section>
 
     <Section title="Arrange" hint={multi ? undefined : 'select 2+ nodes'} open={multi}>

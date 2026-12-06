@@ -1,9 +1,10 @@
 import { hexToUnit, type Vec3 } from '../engine/colorScience';
-import { buildColorField, gradeOf, gradeRgb, isIdentityGrade, type Grade } from './color';
+import { CH, buildColorField, gradeOf, gradeRgb, isIdentityGrade, type Grade } from './color';
 import { compileDeform, displace, type Compiled } from './deform';
 import { cubicAt, cubicLength, type Cubic } from './geometry';
+import { effectLook, shapeAmount } from './fx';
 import { resolveGrid } from './grid';
-import { buildRegionRuntime, type RegionRuntime } from './regions';
+import { buildRegionRuntime, cellIndex, type RegionRuntime } from './regions';
 import { cellKey, type NetMesh } from './types';
 
 /* ═══════════ Scene: tessellated, coloured patches ═══════════
@@ -30,16 +31,26 @@ export interface CellMesh {
   key: string; i: number; j: number; nu: number; nv: number;
   /** vertex positions in output px, [(k * (nu+1) + i) * 2] */
   xy: Float64Array;
-  /** premultiplied r, g, b, alpha and grain·alpha per vertex, [(k * (nu+1) + i) * 5] */
+  /** premultiplied r, g, b, alpha, grain·alpha per vertex (then soften·alpha and glow·alpha when the scene has them), [(k * (nu+1) + i) * scene.stride] */
   col: Float32Array;
   minX: number; minY: number; maxX: number; maxY: number;
 }
 
 export interface SceneStats { quads: number; vertices: number; bad: number }
+/** How the finishing pass treats the per-vertex effect amounts (all sizes in output px). */
+export interface SceneLook {
+  /** grain size, 1 = per pixel */
+  grainPx: number;
+  /** Gaussian sigma of Soften / Glow; 0 = that effect is not used by any node */
+  softenSigma: number; glowSigma: number;
+}
 export interface Scene {
   w: number; h: number; cells: CellMesh[]; base: Vec3 | null; seed: number; dither: boolean; stats: SceneStats;
   /** whole-mesh grain amount before per-vertex adjustments (used by the final pass for pixels no patch covers) */
   grain: number;
+  /** floats per vertex in CellMesh.col: 5, or 7 when Soften / Glow amounts are carried too */
+  stride: 5 | 7;
+  look: SceneLook;
 }
 
 const h00 = (t: number) => (2 * t - 3) * t * t + 1;
@@ -69,25 +80,41 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
   for (let r = 0; r < nr - 1; r++) for (let c = 0; c < nc; c++) vS[r * nc + c] = sampleCubic(g.vE[r * nc + c], nv[r]);
 
   const field = buildColorField(net, g), regions = buildRegionRuntime(net);
+  // node effects: amounts come out of the colour field as extra channels (they flow exactly like the colour) and are shaped by `reach`
+  const look = effectLook(net, w), gI = field.fx.indexOf('grain'), sI = field.fx.indexOf('soften'), lI = field.fx.indexOf('glow');
+  const stride: 5 | 7 = sI >= 0 || lI >= 0 ? 7 : 5, fxMax = field.fxMax;
+  const amount = (q: number) => (q < 0 ? 0 : shapeAmount(enc[CH + q], fxMax[q], look.reachP));
   const globalGrade: Grade = { brightness: net.color.brightness, contrast: net.color.contrast, saturation: net.color.saturation, hue: net.color.hue, gamma: net.color.gamma };
   const globalActive = !isIdentityGrade(globalGrade);
   const adj = net.regions.filter(r => r.visible && r.opacity > 0 && Object.keys(r.adjust).length).map(r => ({ rt: regions.get(r.id)!, grade: gradeOf(r.adjust), grain: r.adjust.grain ?? 0 }));
   const deforms: { c: Compiled; mask: RegionRuntime | null }[] = net.deform.filter(d => d.enabled && d.influence > 0 && d.strength > 0)
     .map(d => ({ c: compileDeform(d, f), mask: d.mask ? regions.get(d.mask) ?? null : null }));
+  // a cell's own grain bleeds softly into the neighbouring cells (every node takes the strongest grain of the cells around it and the
+  // surface blends those corners), so it fades out instead of ending sharply at the cell outline
+  let cellGrain: Float32Array | null = null;
+  if (net.cells) {
+    for (const [key, cg] of Object.entries(net.cells)) {
+      if (!(cg.grain && cg.grain > 0)) continue;
+      const at = cellIndex(net, key);
+      if (!at) continue;
+      cellGrain ??= new Float32Array(nr * nc);
+      for (const k of [at.i * nc + at.j, at.i * nc + at.j + 1, (at.i + 1) * nc + at.j, (at.i + 1) * nc + at.j + 1]) if (cg.grain > cellGrain[k]) cellGrain[k] = cg.grain;
+    }
+  }
   const cells: CellMesh[] = [];
   const stats: SceneStats = { quads: 0, vertices: 0, bad: 0 };
-  const enc = new Float64Array(4), out2 = [0, 0];
+  const enc = new Float64Array(field.channels), out2 = [0, 0];
   let cornerBuf = new Float64Array(0);
 
   for (let i = 0; i < nr - 1; i++) for (let j = 0; j < nc - 1; j++) {
-    const nuj = nu[j], nvi = nv[i], key = cellKey(net.rows[i], net.cols[j]), stride = nuj + 1, count = stride * (nvi + 1);
+    const nuj = nu[j], nvi = nv[i], key = cellKey(net.rows[i], net.cols[j]), cstride = nuj + 1, count = cstride * (nvi + 1);
     const T = hS[i * (nc - 1) + j], B = hS[(i + 1) * (nc - 1) + j], L = vS[i * nc + j], R = vS[i * nc + j + 1];
     const P00 = g.P[i * nc + j], P10 = g.P[i * nc + j + 1], P01 = g.P[(i + 1) * nc + j], P11 = g.P[(i + 1) * nc + j + 1];
-    const xy = new Float64Array(count * 2), col = new Float32Array(count * 5);
+    const xy = new Float64Array(count * 2), col = new Float32Array(count * stride);
     for (let k = 0; k <= nvi; k++) {
       const v = k / nvi;
       for (let q = 0; q <= nuj; q++) {
-        const u = q / nuj, o = (k * stride + q) * 2;
+        const u = q / nuj, o = (k * cstride + q) * 2;
         if (k === 0) { xy[o] = T[2 * q]; xy[o + 1] = T[2 * q + 1]; }
         else if (k === nvi) { xy[o] = B[2 * q]; xy[o + 1] = B[2 * q + 1]; }
         else if (q === 0) { xy[o] = L[2 * k]; xy[o + 1] = L[2 * k + 1]; }
@@ -108,7 +135,7 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
         for (let k = 0; k <= nvi; k++) {
           const v = k / nvi, fv0 = h00(v), fv1 = h01(v);
           for (let q = 0; q <= nuj; q++) {
-            const o = (k * stride + q) * 2, x = xy[o], y = xy[o + 1];
+            const o = (k * cstride + q) * 2, x = xy[o], y = xy[o + 1];
             displace(c, x, y, time, out2);
             let wgt = 1;
             if (cw) { const u = q / nuj, fu0 = h00(u), fu1 = h01(u); wgt = fu0 * fv0 * cw[0] + fu1 * fv0 * cw[1] + fu0 * fv1 * cw[2] + fu1 * fv1 * cw[3]; }
@@ -122,22 +149,24 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
     const cellGrade = net.cells?.[key];
     const activeAdj = adj.map(a => ({ a, inside: a.rt.cells.has(key), cw: cornerW(a.rt, a.rt.grown) })).filter(e => e.inside || e.cw[0] + e.cw[1] + e.cw[2] + e.cw[3] > 0);
     const cellG = cellGrade ? gradeOf(cellGrade) : null, cellActive = cellG && !isIdentityGrade(cellG);
+    const cg = cellGrain ? [cellGrain[i * nc + j], cellGrain[i * nc + j + 1], cellGrain[(i + 1) * nc + j], cellGrain[(i + 1) * nc + j + 1]] : null;
+    const cgActive = !!cg && cg[0] + cg[1] + cg[2] + cg[3] > 0;
     const cc = field.cell(i, j);
     if (cornerBuf.length < 3) cornerBuf = new Float64Array(3);
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (let k = 0; k <= nvi; k++) {
       const v = k / nvi, fv0 = h00(v), fv1 = h01(v);
       for (let q = 0; q <= nuj; q++) {
-        const u = q / nuj, vi = k * stride + q, o = vi * 2, c5 = vi * 5;
+        const u = q / nuj, vi = k * cstride + q, o = vi * 2, c5 = vi * stride;
         const x = xy[o], y = xy[o + 1];
         if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
         cc.at(u, v, enc);
         let rgb = field.decode(enc);
         const alpha = enc[3] < 0 ? 0 : enc[3] > 1 ? 1 : enc[3];
-        let grain = net.color.grain;
+        let grain = net.color.grain + amount(gI);
         if (globalActive) rgb = gradeRgb(rgb, globalGrade);
+        const fu0 = h00(u), fu1 = h01(u);
         if (activeAdj.length) {
-          const fu0 = h00(u), fu1 = h01(u);
           for (const e of activeAdj) {
             const crisp = e.inside ? 1 : 0, smooth = fu0 * fv0 * e.cw[0] + fu1 * fv0 * e.cw[1] + fu0 * fv1 * e.cw[2] + fu1 * fv1 * e.cw[3];
             const wt = (crisp + (smooth - crisp) * e.a.rt.region.feather) * e.a.rt.region.opacity;
@@ -147,13 +176,17 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
           }
         }
         if (cellActive) rgb = gradeRgb(rgb, cellG!);
-        if (cellGrade?.grain) grain += cellGrade.grain;
+        if (cgActive) grain += fu0 * fv0 * cg![0] + fu1 * fv0 * cg![1] + fu0 * fv1 * cg![2] + fu1 * fv1 * cg![3];
         grain = grain < 0 ? 0 : grain > 1 ? 1 : grain;
         col[c5] = rgb[0] * alpha; col[c5 + 1] = rgb[1] * alpha; col[c5 + 2] = rgb[2] * alpha; col[c5 + 3] = alpha; col[c5 + 4] = grain * alpha;
+        if (stride === 7) { col[c5 + 5] = amount(sI) * alpha; col[c5 + 6] = amount(lI) * alpha; }
       }
     }
     stats.quads += nuj * nvi; stats.vertices += count;
     cells.push({ key, i, j, nu: nuj, nv: nvi, xy, col, minX, minY, maxX, maxY });
   }
-  return { w, h, cells, base: net.base ? hexToUnit(net.base) : null, seed: net.seed, dither: net.color.dither, stats, grain: net.color.grain };
+  return {
+    w, h, cells, base: net.base ? hexToUnit(net.base) : null, seed: net.seed, dither: net.color.dither, stats, grain: net.color.grain, stride,
+    look: { grainPx: look.grainPx, softenSigma: sI >= 0 ? look.softenSigma : 0, glowSigma: lI >= 0 ? look.glowSigma : 0 },
+  };
 }

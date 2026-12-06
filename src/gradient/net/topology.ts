@@ -4,7 +4,8 @@ import { add, clamp, cubicAt, dist, len, lerp2, r3, splitCubic, sub, type Cubic 
 import { nodeAt, pxToPct, resolveGrid, type Grid } from './grid';
 import { bakeAutoRows, constrainNode, storeHandle } from './handles';
 import { NET_LIMITS, cloneNet, defaultNode, nextId, pruneNet } from './normalize';
-import { cellKey, nodeKey, type Frame, type HandleMode, type NetMesh, type NetNode, type Vec2 } from './types';
+import { CH } from './color';
+import { cellKey, nodeKey, type Frame, type HandleMode, type NetMesh, type NetNode, type NodeFx, type Vec2 } from './types';
 
 /* ═══════════ Topology ═══════════
  * Rows and columns are inserted, removed and subdivided without changing what the mesh looks like:
@@ -71,10 +72,13 @@ export function createNet(o: CreateOpts): NetMesh {
 
 /* ───────── insertion ───────── */
 
-function colourAt(net: NetMesh, g: Grid, i: number, j: number, u: number, v: number): { color: string; alpha: number } {
-  const field = buildColorField(net, g), out = new Float64Array(4);
+function colourAt(net: NetMesh, g: Grid, i: number, j: number, u: number, v: number): { color: string; alpha: number; fx?: NodeFx } {
+  const field = buildColorField(net, g), out = new Float64Array(field.channels);
   field.cell(i, j).at(u, v, out);
-  return { color: unitToHex(field.decode(out)), alpha: clamp(out[3], 0, 1) };
+  // effect amounts travel with the colour, so a new node carries what the surface has at that spot and the look does not change
+  const fx: NodeFx = {};
+  field.fx.forEach((k, q) => { const a = Math.round(clamp(out[CH + q], 0, 1) * 1000) / 1000; if (a > 0) fx[k] = a; });
+  return { color: unitToHex(field.decode(out)), alpha: clamp(out[3], 0, 1), ...(Object.keys(fx).length ? { fx } : {}) };
 }
 
 /** The exact iso-curve of the Coons patch of cell (i,j) at v = t, as a cubic (left → right). */
@@ -104,6 +108,7 @@ export function insertRow(net: NetMesh, f: Frame, index: number, t = 0.5): NetMe
     const col = c < nc - 1 ? colourAt(n, g, index, c, 0, t) : colourAt(n, g, index, nc - 2, 1, t);
     const p = pxToPct(pos, f), node = defaultNode(r3(p.x), r3(p.y), col.color);
     node.alpha = col.alpha;
+    if (col.fx) node.fx = col.fx;
     const a = nodeAt(n, index, c), b = nodeAt(n, index + 1, c);
     if (!straightAll) {
       node.mode = 'aligned';

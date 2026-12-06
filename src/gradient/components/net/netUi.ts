@@ -30,6 +30,8 @@ export interface NetUiState {
   tab: NetTab;
   showNet: boolean; showHandles: 'selected' | 'all' | 'none'; showCells: boolean; showRegions: boolean; solo: boolean;
   snapGrid: boolean; snapStep: number; snapNodes: boolean;
+  /** a dragged node / handle glides after the pointer instead of jumping to it (off by default when the system asks for reduced motion) */
+  smoothDrag: boolean;
   clip: NodeClipboard | null;
   /** favourite preset ids (saved in the browser) */
   favorites: readonly string[];
@@ -52,6 +54,7 @@ export function createNetUi() {
     grid: false, nodes: EMPTY, primary: null, cells: EMPTY, edge: null, region: null, tool: 'select', box: false, tab: 'presets',
     showNet: true, showHandles: 'selected', showCells: true, showRegions: true, solo: false,
     snapGrid: false, snapStep: 5, snapNodes: true, clip: null,
+    smoothDrag: typeof window === 'undefined' || !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
     favorites: typeof window === 'undefined' ? [] : readStored<string[]>(FAV_KEY, []),
   };
   const listeners = new Set<() => void>();

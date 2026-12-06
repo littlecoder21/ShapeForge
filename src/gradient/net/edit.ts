@@ -2,7 +2,7 @@ import { clamp, r3 } from './geometry';
 import { indexOfKey } from './grid';
 import { cloneNet } from './normalize';
 import { NET_LIMITS } from './normalize';
-import { nodeKey, type NetMesh, type NetNode } from './types';
+import { nodeKey, type NetMesh, type NetNode, type NodeFx } from './types';
 
 /* Selection-based node editing: move, align, distribute, copy / paste settings, lock, hide. Every function returns a new mesh and
  * skips locked nodes, so a locked node can never be nudged by a group operation. */
@@ -107,12 +107,12 @@ export function transformNodes(net: NetMesh, keys: string[], o: { sx?: number; s
 }
 
 /* ───────── copy / paste node settings ───────── */
-export const SETTING_GROUPS = ['color', 'handles', 'colorFlow'] as const;
+export const SETTING_GROUPS = ['color', 'handles', 'colorFlow', 'effects'] as const;
 export type SettingGroup = (typeof SETTING_GROUPS)[number];
-export interface NodeClipboard { color: string; alpha: number; mode: NetNode['mode']; h: NetNode['h']; off?: NetNode['off']; influence?: number; dominance?: number; tension?: number }
+export interface NodeClipboard { color: string; alpha: number; mode: NetNode['mode']; h: NetNode['h']; off?: NetNode['off']; influence?: number; dominance?: number; tension?: number; fx?: NodeFx }
 export function copyNodeSettings(net: NetMesh, key: string): NodeClipboard | null {
   const p = net.nodes[key];
-  return p ? JSON.parse(JSON.stringify({ color: p.color, alpha: p.alpha, mode: p.mode, h: p.h, off: p.off, influence: p.influence, dominance: p.dominance, tension: p.tension })) : null;
+  return p ? JSON.parse(JSON.stringify({ color: p.color, alpha: p.alpha, mode: p.mode, h: p.h, off: p.off, influence: p.influence, dominance: p.dominance, tension: p.tension, fx: p.fx })) : null;
 }
 export function pasteNodeSettings(net: NetMesh, keys: string[], clip: NodeClipboard, groups: readonly SettingGroup[] = SETTING_GROUPS): NetMesh {
   const n = cloneNet(net);
@@ -125,6 +125,7 @@ export function pasteNodeSettings(net: NetMesh, keys: string[], clip: NodeClipbo
       if (clip.influence !== undefined) p.influence = clip.influence; else delete p.influence;
       if (clip.dominance !== undefined) p.dominance = clip.dominance; else delete p.dominance;
     }
+    if (groups.includes('effects')) { if (clip.fx && Object.keys(clip.fx).length) p.fx = { ...clip.fx }; else delete p.fx; }
   }
   return n;
 }

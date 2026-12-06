@@ -5,9 +5,13 @@ import { isAnimated } from '../../net/deform';
 import type { NetMesh } from '../../net/types';
 import type { Scene } from '../../net/scene';
 
-/* Preview rasterization runs off the UI thread; only the newest queued mesh is rendered, so input and SVG handles stay responsive. */
+/* Preview rasterization runs off the UI thread; only the newest queued mesh is rendered, so input and SVG handles stay responsive.
+ * While a node is dragged every finished frame is painted (they arrive in order, so the picture only ever moves forward) instead of
+ * waiting for the pointer to pause, and the draft resolution follows how long frames really take, so the preview keeps up with the hand. */
 
-const FULL_PX = 700_000, DRAFT_PX = 130_000, MAX_EDGE = 2400, IDLE_MS = 140;
+const FULL_PX = 700_000, DRAFT_PX = 130_000, DRAFT_MIN_PX = 60_000, DRAFT_MAX_PX = 190_000, MAX_EDGE = 2400, IDLE_MS = 140;
+/** a draft slower than this shrinks the next ones, one faster than FAST_MS may grow again (round trip in ms, smoothed) */
+const SLOW_MS = 26, FAST_MS = 11;
 const dims = (w: number, h: number, budget: number): [number, number] => {
   const k = Math.min(1, Math.sqrt(budget / Math.max(1, w * h)), MAX_EDGE / Math.max(w, h, 1));
   return [Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))];
@@ -43,6 +47,7 @@ function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, testId }: { ne
   const busyRef = useRef(false);
   const idRef = useRef(0);
   const versionRef = useRef(0);
+  const draftPx = useRef(DRAFT_PX), draftMs = useRef(0), draftSeen = useRef(0), sentAt = useRef(0);
   const animated = isAnimated(net.deform);
   const W = canvas.w, H = canvas.h;
 
@@ -69,6 +74,7 @@ function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, testId }: { ne
     const send = (job: RenderJob) => {
       busyRef.current = true;
       inFlightRef.current = job;
+      sentAt.current = performance.now();
       try {
         worker.postMessage(job);
       } catch (error) {
@@ -92,27 +98,9 @@ function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, testId }: { ne
         else pendingRef.current = job;
       }
     };
-    worker.onmessage = (event: MessageEvent<RenderResponse>) => {
-      const response = event.data, job = inFlightRef.current;
-      busyRef.current = false;
-      inFlightRef.current = null;
-
-      const pending = pendingRef.current;
-      pendingRef.current = null;
-      if (pending) {
-        send(pending);
-        if (response.error) console.error('Grid mesh preview render failed', response.error);
-        return;
-      }
-
-      if (response.error) {
-        console.error('Grid mesh preview render failed', response.error);
-        return;
-      }
-      if (!response.pixels || !job || response.id !== job.id || job.version !== versionRef.current) return;
-
+    const paint = (response: RenderResponse, job: RenderJob) => {
       const el = ref.current;
-      if (!el) return;
+      if (!el || !response.pixels) return;
       if (el.width !== response.w) el.width = response.w;
       if (el.height !== response.h) el.height = response.h;
       const ctx = el.getContext('2d');
@@ -129,7 +117,25 @@ function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, testId }: { ne
       } catch (error) {
         console.error('Grid mesh preview paint failed', error);
       }
+    };
+    /** Keeps the draft size where a frame takes about one display frame: smaller when the machine is slow, larger when it has room. */
+    const adapt = (job: RenderJob) => {
+      if (job.quality !== 'draft' || draftSeen.current++ < 2) return;   // the first frames include the worker's start-up
+      const ms = performance.now() - sentAt.current;
+      draftMs.current = draftMs.current ? draftMs.current * 0.6 + ms * 0.4 : ms;
+      const scale = draftMs.current > SLOW_MS ? 0.85 : draftMs.current < FAST_MS ? 1.1 : 1;
+      draftPx.current = Math.round(Math.min(DRAFT_MAX_PX, Math.max(DRAFT_MIN_PX, draftPx.current * scale)));
+    };
+    worker.onmessage = (event: MessageEvent<RenderResponse>) => {
+      const response = event.data, job = inFlightRef.current;
+      busyRef.current = false;
+      inFlightRef.current = null;
+      if (response.error) console.error('Grid mesh preview render failed', response.error);
+      else if (job && response.id === job.id) { adapt(job); paint(response, job); }
 
+      const pending = pendingRef.current;
+      pendingRef.current = null;
+      if (pending) { send(pending); return; }
       const full = pendingFullRef.current;
       pendingFullRef.current = null;
       if (full?.version === versionRef.current) send(full);
@@ -159,7 +165,7 @@ function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, testId }: { ne
     const version = ++versionRef.current;
     let alive = true, raf = 0, idle = 0, loop = 0;
     const render = (quality: 'draft' | 'full', time: number) => {
-      const [w, h] = dims(W, H, quality === 'full' ? FULL_PX : DRAFT_PX);
+      const [w, h] = dims(W, H, quality === 'full' ? FULL_PX : draftPx.current);
       submitRef.current?.({ id: ++idRef.current, version, net, w, h, refW: W, quality, time });
     };
     if (animated && playing) {
@@ -167,7 +173,9 @@ function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, testId }: { ne
       const step = (now: number) => { if (!alive) return; clock.current = now - t0; render('draft', clock.current / 1000); loop = requestAnimationFrame(step); };
       loop = requestAnimationFrame(step);
     } else {
-      raf = requestAnimationFrame(() => { render('draft', clock.current / 1000); idle = window.setTimeout(() => { if (alive) render('full', clock.current / 1000); }, IDLE_MS); });
+      // a changed mesh (a drag, a slider) goes to the worker at once; the sharp frame follows when the changes pause
+      render('draft', clock.current / 1000);
+      idle = window.setTimeout(() => { if (alive) render('full', clock.current / 1000); }, IDLE_MS);
     }
     return () => { alive = false; cancelAnimationFrame(raf); cancelAnimationFrame(loop); window.clearTimeout(idle); };
   }, [net, W, H, animated, playing]);

@@ -1,6 +1,7 @@
 import { effectDefs, layerCss, layerInnerHtml, ordinalNames, selectorFor, sizeDecls, type LayeredOptions } from './css';
 import { outputOf, type GradientProject } from './model';
 import { meshFieldScript } from './meshFieldExport';
+import { netScript } from '../net/netExport';
 import { BG_ATTRIBUTE, OVERLAY_ATTRIBUTE, backgroundRootCss, backgroundStageCss, overlayRootCss } from './backgroundOutput';
 
 /* ═══════════════════════════ Scaled-stage output ═══════════════════════════
@@ -127,7 +128,7 @@ export function stagedLayeredOutput(project: GradientProject, build: { backgroun
     ...(anyAnim ? [`${comment('Respect reduced-motion preferences')}@media (prefers-reduced-motion: reduce) {\n  ${root.sel} .${prefix} { animation: none; }\n}`] : []),
   ].filter(Boolean).join('\n\n');
 
-  const fieldScript = meshFieldScript(project);
+  const fieldScript = [meshFieldScript(project), netScript(project)].filter(Boolean).join('\n\n');
   // Section embeds compute their scale in CSS, so only a live mesh-field repaint (if any) needs a script.
   const runtime = [sectionLayer ? '' : buildStageRuntime(root.sel, w), fieldScript].filter(Boolean).join('\n\n');
   return {

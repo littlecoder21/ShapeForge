@@ -65,7 +65,7 @@ export default function NetRegionPanel() {
         ? <Empty>Click inside a cell on the canvas to select it. Shift-click adds more. A cell’s grade is blended across its own area only.</Empty>
         : <>
           <GradeSliders grade={first ?? {}} prefix="ns-cell" set={(patch, key) => edit(n => setCellGrade(n, picked, patch), key)} />
-          <p className="hint">Cell grade is applied on top of the mesh grade. Edge colours still match the neighbouring cells, so no seam appears.</p>
+          <p className="hint">Cell grade is applied on top of the mesh grade. Edge colours still match the neighbouring cells, so no seam appears. Grain set here now fades softly into the neighbouring cells; to put grain, soften or glow on a colour itself (and wherever it blends), use the Effects tab → Colour effects.</p>
           <Row>
             <Btn onClick={() => edit(n => resetCells(n, picked))} disabled={!overridden} testId="ns-cell-reset">Reset cell grade</Btn>
             <Btn onClick={() => actions.createRegionFromSelection()} testId="ns-cell-to-region">Make a region</Btn>

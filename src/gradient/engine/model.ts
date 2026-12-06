@@ -220,11 +220,14 @@ export interface OutputSettings {
   responsive: boolean;
   previewOutputSize: boolean;
   comments: boolean;
+  /** How layered / website / section code carries a grid-mesh layer: 'code' paints it with a small script (no image data in the
+   *  export), 'baked' embeds a PNG. Flat CSS and SVG always use the baked image. */
+  gridMeshExport: 'code' | 'baked';
 }
 export const DEFAULT_OUTPUT: OutputSettings = {
   selectorType: 'class', selector: 'gradient-canvas', attrValue: 'hero', layerPrefix: 'layer',
   downloadName: 'gradient',
-  width: { value: 100, unit: '%' }, height: { value: 320, unit: 'px', prop: 'min-height' }, includeSize: true, responsive: false, previewOutputSize: false, comments: true,
+  width: { value: 100, unit: '%' }, height: { value: 320, unit: 'px', prop: 'min-height' }, includeSize: true, responsive: false, previewOutputSize: false, comments: true, gridMeshExport: 'code',
 };
 export const outputOf = (p: { output?: Partial<OutputSettings> }): OutputSettings => ({ ...DEFAULT_OUTPUT, ...(p.output ?? {}), width: { ...DEFAULT_OUTPUT.width, ...(p.output?.width ?? {}) }, height: { ...DEFAULT_OUTPUT.height, ...(p.output?.height ?? {}) } });
 

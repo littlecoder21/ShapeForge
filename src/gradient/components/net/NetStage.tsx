@@ -23,6 +23,10 @@ import { activeNetLayer, useNetUiState, type NetUi } from './netUi';
  * whole drag is one undo step (store.begin / end). */
 
 const THRESH = 5, LONG_PRESS_MS = 520, DOUBLE_MS = 340;
+/* Smooth dragging: a dragged node / handle trails the pointer with an exponential ease (time constant in ms, independent of the frame
+ * rate) and glides the last bit onto the release point, so a drag feels like moving something on butter instead of snapping to every
+ * pointer sample. The ease only ever shows the drag: where the pointer is let go is where the node ends up, exactly. */
+const EASE_MS = 30, EASE_EPS_PX = 0.08, GLIDE_MAX_MS = 420;
 
 type Gesture =
   | { t: 'idle' } | { t: 'locked' }
@@ -33,6 +37,18 @@ type Gesture =
   | { t: 'handle'; id: number; start: NetMesh; key: string; dir: HandleDir }
   | { t: 'bend'; id: number; start: NetMesh; grid: Grid; edge: Extract<Hit, { kind: 'edge' }> }
   | { t: 'marquee'; id: number; s: V2; add: boolean; base: ReadonlySet<string> };
+
+type Drag = Extract<Gesture, { t: 'nodes' | 'handle' | 'bend' }>;
+/** Where an eased drag is currently shown: a node delta in % (nodes) or the pointer position in canvas px (handle, bend).
+ *  `last` is the last pointer sample (screen px), so the drag can finish its glide after the pointer is gone. */
+interface Ease { id: number; x: number; y: number; at: number; last: V2; done: boolean }
+
+/** Where a handle is drawn, in canvas px. */
+function handleAt(grid: Grid, net: NetMesh, key: string, dir: HandleDir): V2 | null {
+  const at = indexOfKey(net, key); if (!at) return null;
+  const i = at.r * grid.nc + at.c, p = grid.P[i], hv = grid.HV[dir][i];
+  return { x: p.x + hv.x, y: p.y + hv.y };
+}
 
 interface Props { store: StudioStore; ui: NetUi; playing: boolean; onTogglePlay: () => void; onPlaybackComplete: () => void }
 interface MenuState { x: number; y: number; hit: Hit | null }
@@ -55,6 +71,7 @@ function NetStage({ store, ui, playing, onTogglePlay, onPlaybackComplete }: Prop
   const vpRef = useRef<Viewport>({ x: 0, y: 0, zoom: 1 }), sizeRef = useRef({ w: 0, h: 0 }), userMoved = useRef(false);
   const pointers = useRef(new Map<number, V2 & { type: string }>()), gest = useRef<Gesture>({ t: 'idle' }), raf = useRef(0), anim = useRef(0), hoverRaf = useRef(0);
   const space = useRef(false), lastTap = useRef<{ t: number; x: number; y: number } | null>(null);
+  const ease = useRef<Ease | null>(null), glide = useRef<{ d: Drag; raf: number; since: number } | null>(null);
   const [pct, setPct] = useState(100);
   const [hover, setHover] = useState<{ node: string | null; edge: string | null; cell: string | null }>({ node: null, edge: null, cell: null });
   const [guides, setGuides] = useState<{ x: number | null; y: number | null }>({ x: null, y: null });
@@ -154,17 +171,21 @@ function NetStage({ store, ui, playing, onTogglePlay, onPlaybackComplete }: Prop
       const n = L.net.nodes[hit.key];
       if (n.locked) { announce('That node is locked'); gest.current = { t: 'locked' }; return true; }
       if (!L.st.nodes.has(hit.key)) ui.selectNodes([hit.key]); else ui.set({ primary: hit.key });
+      const from = handleAt(L.grid, L.net, hit.key, hit.dir) ?? p;   // the handle glides from where it is to the pointer, with no jump
+      ease.current = { id: g.id, x: from.x, y: from.y, at: 0, last: g.s, done: false };
       store.begin(); gest.current = { t: 'handle', id: g.id, start: L.net, key: hit.key, dir: hit.dir }; return true;
     }
     if (hit?.kind === 'node') {
       if (L.net.nodes[hit.key].locked) { selectHit(hit, g.shift); announce('That node is locked — unlock it to move it'); gest.current = { t: 'locked' }; return true; }
       let keys = [...L.st.nodes];
       if (!L.st.nodes.has(hit.key)) { ui.selectNodes(g.shift ? [...L.st.nodes, hit.key] : [hit.key], hit.key); keys = g.shift ? [...keys, hit.key] : [hit.key]; } else ui.set({ primary: hit.key });
+      ease.current = { id: g.id, x: 0, y: 0, at: 0, last: g.s, done: false };
       store.begin(); gest.current = { t: 'nodes', id: g.id, start: L.net, keys, anchor: hit.key, p0: p }; return true;
     }
     if (hit?.kind === 'edge' && L.st.tool === 'select') {
       if (L.net.surface.mode === 'straight') { announce('Edges are straight — set the surface to Curved in the Mesh tab to bend them'); gest.current = { t: 'locked' }; return true; }
       ui.set({ edge: hit.key, nodes: new Set(), primary: null, cells: new Set() });
+      ease.current = { id: g.id, x: hit.at.x, y: hit.at.y, at: 0, last: g.s, done: false };
       store.begin(); gest.current = { t: 'bend', id: g.id, start: L.net, grid: L.grid, edge: hit }; return true;
     }
     // empty space / cell: a selection box with the mouse (or when Box is on); one finger pans on touch
@@ -173,9 +194,85 @@ function NetStage({ store, ui, playing, onTogglePlay, onPlaybackComplete }: Prop
     return true;
   };
 
+  /** Shows the drag at the pointer: at once, or (smooth dragging) one step of the ease towards it. True once it has arrived. */
+  const applyDrag = (d: Drag, cur: V2, instant: boolean): boolean => {
+    const L = live.current, f = L.frame, pc = screenToCanvas(vpRef.current, cur.x, cur.y);
+    let tx: number, ty: number, a0 = { x: 0, y: 0 }, guide: { x: number | null; y: number | null } | null = null;
+    if (d.t === 'nodes') {
+      // where the anchor node is heading, in % of the canvas: the pointer's move, locked to an axis with Shift, then snapped
+      a0 = d.start.nodes[d.anchor];
+      let dx = ((pc.x - d.p0.x) / f.w) * 100, dy = ((pc.y - d.p0.y) / f.h) * 100;
+      if (shiftHeld.current) { if (Math.abs(dx) * f.w > Math.abs(dy) * f.h) dy = 0; else dx = 0; }
+      const snapped = snapPoint(d.start, new Set(d.keys), { x: a0.x + dx, y: a0.y + dy }, snapOpts(altHeld.current));
+      guide = { x: snapped.guideX, y: snapped.guideY };
+      tx = snapped.x - a0.x; ty = snapped.y - a0.y;
+    } else { tx = pc.x; ty = pc.y; }
+
+    const now = performance.now();
+    if (!ease.current || ease.current.id !== d.id) ease.current = { id: d.id, x: tx, y: ty, at: 0, last: cur, done: false };
+    const e = ease.current;
+    e.last = { x: cur.x, y: cur.y };
+    // an eased frame moves a share of the way that depends on the time since the last one (a first frame counts as 1/60 s)
+    const dt = e.at ? Math.min(64, Math.max(1, now - e.at)) : 16.7;
+    const k = instant || !L.st.smoothDrag ? 1 : 1 - Math.exp(-dt / EASE_MS);
+    e.x += (tx - e.x) * k; e.y += (ty - e.y) * k; e.at = now;
+    const eps = EASE_EPS_PX / vpRef.current.zoom, epsX = d.t === 'nodes' ? (eps / f.w) * 100 : eps, epsY = d.t === 'nodes' ? (eps / f.h) * 100 : eps;
+    e.done = !(Math.abs(tx - e.x) > epsX || Math.abs(ty - e.y) > epsY);   // written so that a non-number can never keep the loop running
+    if (e.done) { e.x = tx; e.y = ty; e.at = 0; }   // arrived: exactly on the target, not within a hair of it
+
+    if (guide) { const gx = guide.x, gy = guide.y; setGuides(prev => (prev.x === gx && prev.y === gy ? prev : { x: gx, y: gy })); }
+    const id = layerIdOf();
+    if (d.t === 'nodes') {
+      const next = moveNodes(d.start, d.keys, e.x, e.y);
+      store.updateLayer(id, { net: next });
+      const moved = next.nodes[d.anchor];
+      setRead(`X ${moved.x.toFixed(2)}%   Y ${moved.y.toFixed(2)}%${d.keys.length > 1 ? `   ·   ${d.keys.length} nodes` : ''}`);
+    } else if (d.t === 'handle') {
+      const next = dragHandle(d.start, f, d.key, d.dir, { x: e.x, y: e.y });
+      store.updateLayer(id, { net: next });
+      const n = next.nodes[d.key], v = n.h[d.dir];
+      setRead(`${HANDLE_LABEL[d.dir]} handle   ${v.x.toFixed(2)}%  ${v.y.toFixed(2)}%${n.mode === 'auto' ? '' : `   ·   ${HANDLE_MODE_INFO[n.mode].label}`}`);
+    } else {
+      store.updateLayer(id, { net: bendEdge(d.start, f, d.grid, d.edge, d.edge.t, d.edge.at, { x: e.x, y: e.y }) });
+      setRead('Bending edge');
+    }
+    return e.done;
+  };
+
+  /** The end of a drag: one undo step for the whole thing. */
+  const endDrag = () => {
+    store.end(); setRead(null); ease.current = null;
+    setGuides(prev => (prev.x === null && prev.y === null ? prev : { x: null, y: null }));
+  };
+  /** After the pointer is released the drag finishes its ease onto the release point (a few frames), then it is committed. */
+  const glideOut = (d: Drag) => {
+    const e = ease.current;
+    if (!e || e.id !== d.id || e.done) { endDrag(); return; }
+    const step = () => {
+      const gl = glide.current; if (!gl) return;
+      gl.raf = 0;
+      if (applyDrag(gl.d, e.last, performance.now() - gl.since > GLIDE_MAX_MS)) { glide.current = null; endDrag(); return; }
+      gl.raf = requestAnimationFrame(step);
+    };
+    glide.current = { d, raf: requestAnimationFrame(step), since: performance.now() };
+  };
+  /** Ends a running glide at once, on the release point (anything else the person does next must see the finished drag). */
+  const landGlide = () => {
+    const gl = glide.current; if (!gl) return;
+    cancelAnimationFrame(gl.raf); glide.current = null;
+    if (ease.current) applyDrag(gl.d, ease.current.last, true);
+    endDrag();
+  };
+  const landRef = useRef(landGlide); landRef.current = landGlide;
+  useEffect(() => {
+    const land = () => { if (glide.current) landRef.current(); };
+    window.addEventListener('pointerdown', land, true); window.addEventListener('keydown', land, true);
+    return () => { window.removeEventListener('pointerdown', land, true); window.removeEventListener('keydown', land, true); land(); };
+  }, []);
+
   const frame = () => {
     raf.current = 0;
-    const g = gest.current, vp = vpRef.current, L = live.current;
+    const g = gest.current;
     if (g.t === 'pinch') {
       const a = pointers.current.get(g.ids[0]), b = pointers.current.get(g.ids[1]); if (!a || !b) return;
       applyView(pinchViewport(g.vp, g.mid, g.dist, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, Math.hypot(a.x - b.x, a.y - b.y))); return;
@@ -188,31 +285,9 @@ function NetStage({ store, ui, playing, onTogglePlay, onPlaybackComplete }: Prop
       if (!beginGesture(g)) return;
     }
     const now = gest.current;
-    const pc = screenToCanvas(vp, cur.x, cur.y), f = L.frame;
     if (now.t === 'pan') { applyView({ ...now.vp, x: now.vp.x + cur.x - now.s.x, y: now.vp.y + cur.y - now.s.y }); return; }
     if (now.t === 'marquee') { setMarquee({ x0: now.s.x, y0: now.s.y, x1: cur.x, y1: cur.y }); return; }
-    if (now.t === 'nodes') {
-      const a0 = now.start.nodes[now.anchor];
-      let dx = ((pc.x - now.p0.x) / f.w) * 100, dy = ((pc.y - now.p0.y) / f.h) * 100;
-      if (shiftHeld.current) { if (Math.abs(dx) * f.w > Math.abs(dy) * f.h) dy = 0; else dx = 0; }
-      const snapped = snapPoint(now.start, new Set(now.keys), { x: a0.x + dx, y: a0.y + dy }, snapOpts(altHeld.current));
-      dx = snapped.x - a0.x; dy = snapped.y - a0.y;
-      setGuides(prev => (prev.x === snapped.guideX && prev.y === snapped.guideY ? prev : { x: snapped.guideX, y: snapped.guideY }));
-      const next = moveNodes(now.start, now.keys, dx, dy);
-      store.updateLayer(layerIdOf(), { net: next });
-      const moved = next.nodes[now.anchor];
-      setRead(`X ${moved.x.toFixed(2)}%   Y ${moved.y.toFixed(2)}%${now.keys.length > 1 ? `   ·   ${now.keys.length} nodes` : ''}`);
-    } else if (now.t === 'handle') {
-      const next = dragHandle(now.start, f, now.key, now.dir, pc);
-      store.updateLayer(layerIdOf(), { net: next });
-      const n = next.nodes[now.key], v = n.h[now.dir];
-      setRead(`${HANDLE_LABEL[now.dir]} handle   ${v.x.toFixed(2)}%  ${v.y.toFixed(2)}%${n.mode === 'auto' ? '' : `   ·   ${HANDLE_MODE_INFO[n.mode].label}`}`);
-    } else if (now.t === 'bend') {
-      const from = now.edge.at;
-      const next = bendEdge(now.start, f, now.grid, now.edge, now.edge.t, from, pc);
-      store.updateLayer(layerIdOf(), { net: next });
-      setRead('Bending edge');
-    }
+    if (now.t === 'nodes' || now.t === 'handle' || now.t === 'bend') { if (!applyDrag(now, cur, false)) schedule(); }
   };
   const schedule = () => { if (!raf.current) raf.current = requestAnimationFrame(frame); };
 
@@ -273,6 +348,7 @@ function NetStage({ store, ui, playing, onTogglePlay, onPlaybackComplete }: Prop
     const k = pointers.current.get(e.pointerId); if (!k) return;
     const at = local(e); if (!cancelled) { k.x = at.x; k.y = at.y; }
     cancelAnimationFrame(raf.current); raf.current = 0; if (!cancelled) frame();
+    cancelAnimationFrame(raf.current); raf.current = 0;   // an eased drag asks for one more step; the glide below finishes it
     const g = gest.current; pointers.current.delete(e.pointerId);
     if (g.t === 'pending' && g.id === e.pointerId) {
       window.clearTimeout(g.timer);
@@ -285,8 +361,8 @@ function NetStage({ store, ui, playing, onTogglePlay, onPlaybackComplete }: Prop
       }
     } else if (g.t === 'pinch') gest.current = pointers.current.size ? { t: 'locked' } : { t: 'idle' };
     else if ((g.t === 'nodes' || g.t === 'handle' || g.t === 'bend') && g.id === e.pointerId) {
-      if (cancelled) store.updateLayer(layerIdOf(), { net: g.start });
-      store.end(); setRead(null); setGuides({ x: null, y: null }); gest.current = { t: 'idle' };
+      gest.current = { t: 'idle' };
+      if (cancelled) { store.updateLayer(layerIdOf(), { net: g.start }); endDrag(); } else glideOut(g);
     } else if (g.t === 'marquee' && g.id === e.pointerId) {
       setMarquee(null);
       const L = live.current;

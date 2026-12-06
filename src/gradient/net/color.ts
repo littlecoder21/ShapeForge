@@ -1,7 +1,7 @@
 import { decodeColor, encodeColor, hexToUnit, type FieldSpace, type Vec3 } from '../engine/colorScience';
 import { clamp, len, sub } from './geometry';
 import { nodeAt, type Grid } from './grid';
-import type { HuePath, NetGrade, NetMesh } from './types';
+import { NODE_FX_KEYS, type HuePath, type NetGrade, type NetMesh, type NodeFxKey } from './types';
 
 /* ═══════════ Colour surface ═══════════
  * Every node carries a colour. Inside a cell the colour is a bicubic Hermite surface through the four node colours, with tangents
@@ -11,18 +11,27 @@ import type { HuePath, NetGrade, NetMesh } from './types';
  * The colour on a cell edge depends only on the two nodes of that edge and their tangents along the edge, so two cells that share an
  * edge always agree on it: colour can never tear along a shared curve. The mix happens in a real colour space (sRGB / linear /
  * OKLab / OKLCH); OKLCH hues are unwrapped over the whole grid so a hue never takes the long way round by accident.
+ *
+ * Node effects (grain, soften, glow) ride along as extra channels after the four colour channels. They go through the very same
+ * Hermite surface, tangents and weights, so an effect amount fades exactly where, and as softly as, the node's colour blends away.
  */
 
 const TAU = Math.PI * 2;
 export const CH = 4; // three colour channels + alpha
 
 export interface CellColor {
-  /** encoded colour (3 channels in the mesh's space + alpha) at cell parameters u, v ∈ [0,1] */
+  /** encoded colour (3 channels in the mesh's space + alpha, then one amount per active node effect) at cell parameters u, v ∈ [0,1] */
   at(u: number, v: number, out: Float64Array | number[]): void;
 }
 export interface ColorField {
   space: FieldSpace; nr: number; nc: number;
-  /** encoded node colours, [(r*nc + c) * 4 + channel] */
+  /** channels per sample: the four colour channels followed by one per active node effect */
+  channels: number;
+  /** the node effects that at least one node uses, in channel order (channel CH + k carries fx[k]) */
+  fx: readonly NodeFxKey[];
+  /** strongest node amount of every active effect (the reach shaping is normalised to it) */
+  fxMax: Float64Array;
+  /** encoded node colours, [(r*nc + c) * channels + channel] */
   enc: Float64Array;
   cell(i: number, j: number): CellColor;
   /** encoded → displayable sRGB unit colour (gamut-mapped); alpha is passed through untouched by the caller */
@@ -65,16 +74,20 @@ function axisTangents(v: ArrayLike<number>, s: ArrayLike<number>, n: number, ove
 
 export function buildColorField(net: NetMesh, g: Grid): ColorField {
   const { nr, nc } = g, { space, huePath, smooth, tension, spread, overshoot } = net.color;
-  const enc = new Float64Array(nr * nc * CH), wgt = new Float64Array(nr * nc), infl = new Float64Array(nr * nc);
+  // an effect only becomes a channel when a node uses it, so a mesh without node effects costs exactly what it always did
+  const fx = NODE_FX_KEYS.filter(k => { for (let r = 0; r < nr; r++) for (let c = 0; c < nc; c++) if ((nodeAt(net, r, c).fx?.[k] ?? 0) > 0) return true; return false; });
+  const CHT = CH + fx.length, fxMax = new Float64Array(fx.length);
+  const enc = new Float64Array(nr * nc * CHT), wgt = new Float64Array(nr * nc), infl = new Float64Array(nr * nc);
   let hasWeights = false;
   for (let r = 0; r < nr; r++) for (let c = 0; c < nc; c++) {
-    const n = nodeAt(net, r, c), i = (r * nc + c) * CH, e = encodeColor(hexToUnit(n.color), space);
+    const n = nodeAt(net, r, c), i = (r * nc + c) * CHT, e = encodeColor(hexToUnit(n.color), space);
     enc[i] = e[0]; enc[i + 1] = e[1]; enc[i + 2] = e[2]; enc[i + 3] = n.alpha;
+    for (let q = 0; q < fx.length; q++) { const v = n.fx?.[fx[q]] ?? 0; enc[i + CH + q] = v; if (v > fxMax[q]) fxMax[q] = v; }
     wgt[r * nc + c] = n.dominance ?? 1; infl[r * nc + c] = n.influence ?? 1;
     if (n.dominance !== undefined && n.dominance !== 1) hasWeights = true;
   }
   if (space === 'oklch') {
-    const hue = (r: number, c: number) => (r * nc + c) * CH + 2, chroma = (r: number, c: number) => enc[(r * nc + c) * CH + 1];
+    const hue = (r: number, c: number) => (r * nc + c) * CHT + 2, chroma = (r: number, c: number) => enc[(r * nc + c) * CHT + 1];
     // greys have no hue: they borrow the nearest chromatic neighbour's so they never swing a mix
     for (let r = 0; r < nr; r++) {
       let last = NaN;
@@ -91,26 +104,27 @@ export function buildColorField(net: NetMesh, g: Grid): ColorField {
   const sU = new Float64Array(nc), sV = new Float64Array(nr);
   for (let c = 1; c < nc; c++) { let t = 0; for (let r = 0; r < nr; r++) t += len(sub(g.P[r * nc + c], g.P[r * nc + c - 1])); sU[c] = sU[c - 1] + Math.max(1, t / nr); }
   for (let r = 1; r < nr; r++) { let t = 0; for (let c = 0; c < nc; c++) t += len(sub(g.P[r * nc + c], g.P[(r - 1) * nc + c])); sV[r] = sV[r - 1] + Math.max(1, t / nc); }
-  const mU = new Float64Array(nr * nc * CH), mV = new Float64Array(nr * nc * CH);
+  const mU = new Float64Array(nr * nc * CHT), mV = new Float64Array(nr * nc * CHT);
   const gain = (1 - tension) * spread;
   const line = new Float64Array(Math.max(nr, nc)), tan = new Float64Array(Math.max(nr, nc));
-  for (let ch = 0; ch < CH; ch++) {
+  for (let ch = 0; ch < CHT; ch++) {
     for (let r = 0; r < nr; r++) {
-      for (let c = 0; c < nc; c++) line[c] = enc[(r * nc + c) * CH + ch];
+      for (let c = 0; c < nc; c++) line[c] = enc[(r * nc + c) * CHT + ch];
       axisTangents(line, sU, nc, overshoot, tan);
-      for (let c = 0; c < nc; c++) mU[(r * nc + c) * CH + ch] = tan[c] * gain * infl[r * nc + c];
+      for (let c = 0; c < nc; c++) mU[(r * nc + c) * CHT + ch] = tan[c] * gain * infl[r * nc + c];
     }
     for (let c = 0; c < nc; c++) {
-      for (let r = 0; r < nr; r++) line[r] = enc[(r * nc + c) * CH + ch];
+      for (let r = 0; r < nr; r++) line[r] = enc[(r * nc + c) * CHT + ch];
       axisTangents(line, sV, nr, overshoot, tan);
-      for (let r = 0; r < nr; r++) mV[(r * nc + c) * CH + ch] = tan[r] * gain * infl[r * nc + c];
+      for (let r = 0; r < nr; r++) mV[(r * nc + c) * CHT + ch] = tan[r] * gain * infl[r * nc + c];
     }
   }
   const cell = (i: number, j: number): CellColor => {
     const idx = [i * nc + j, i * nc + j + 1, (i + 1) * nc + j, (i + 1) * nc + j + 1]; // 00 10 01 11
     const du = sU[j + 1] - sU[j], dv = sV[i + 1] - sV[i];
-    const C = new Float64Array(16), U = new Float64Array(16), V = new Float64Array(16), W = [wgt[idx[0]], wgt[idx[1]], wgt[idx[2]], wgt[idx[3]]];
-    for (let k = 0; k < 4; k++) for (let ch = 0; ch < CH; ch++) { C[k * 4 + ch] = enc[idx[k] * CH + ch]; U[k * 4 + ch] = mU[idx[k] * CH + ch] * du; V[k * 4 + ch] = mV[idx[k] * CH + ch] * dv; }
+    const C = new Float64Array(4 * CHT), U = new Float64Array(4 * CHT), V = new Float64Array(4 * CHT), W = [wgt[idx[0]], wgt[idx[1]], wgt[idx[2]], wgt[idx[3]]];
+    for (let k = 0; k < 4; k++) for (let ch = 0; ch < CHT; ch++) { C[k * CHT + ch] = enc[idx[k] * CHT + ch]; U[k * CHT + ch] = mU[idx[k] * CHT + ch] * du; V[k * CHT + ch] = mV[idx[k] * CHT + ch] * dv; }
+    const o1 = CHT, o2 = 2 * CHT, o3 = 3 * CHT;
     return {
       at(u, v, out) {
         const fu0 = (1 - u) + (h00(u) - (1 - u)) * smooth, fu1 = u + (h01(u) - u) * smooth, gu0 = smooth * h10(u), gu1 = smooth * h11(u);
@@ -119,11 +133,11 @@ export function buildColorField(net: NetMesh, g: Grid): ColorField {
         const tu0 = gu0 * fv0, tu1 = gu1 * fv0, tu2 = gu0 * fv1, tu3 = gu1 * fv1;
         const tv0 = fu0 * gv0, tv1 = fu1 * gv0, tv2 = fu0 * gv1, tv3 = fu1 * gv1;
         const D = hasWeights ? W[0] * b0 + W[1] * b1 + W[2] * b2 + W[3] * b3 : 1;
-        for (let ch = 0; ch < CH; ch++) {
+        for (let ch = 0; ch < CHT; ch++) {
           const val = hasWeights
-            ? W[0] * b0 * C[ch] + W[1] * b1 * C[4 + ch] + W[2] * b2 * C[8 + ch] + W[3] * b3 * C[12 + ch]
-            : b0 * C[ch] + b1 * C[4 + ch] + b2 * C[8 + ch] + b3 * C[12 + ch];
-          const t = tu0 * U[ch] + tu1 * U[4 + ch] + tu2 * U[8 + ch] + tu3 * U[12 + ch] + tv0 * V[ch] + tv1 * V[4 + ch] + tv2 * V[8 + ch] + tv3 * V[12 + ch];
+            ? W[0] * b0 * C[ch] + W[1] * b1 * C[o1 + ch] + W[2] * b2 * C[o2 + ch] + W[3] * b3 * C[o3 + ch]
+            : b0 * C[ch] + b1 * C[o1 + ch] + b2 * C[o2 + ch] + b3 * C[o3 + ch];
+          const t = tu0 * U[ch] + tu1 * U[o1 + ch] + tu2 * U[o2 + ch] + tu3 * U[o3 + ch] + tv0 * V[ch] + tv1 * V[o1 + ch] + tv2 * V[o2 + ch] + tv3 * V[o3 + ch];
           out[ch] = (val + t) / D;
         }
       },
@@ -131,7 +145,7 @@ export function buildColorField(net: NetMesh, g: Grid): ColorField {
   };
   const tmp: Vec3 = [0, 0, 0];
   return {
-    space, nr, nc, enc, cell,
+    space, nr, nc, channels: CHT, fx, fxMax, enc, cell,
     decode: e => { tmp[0] = e[0]; tmp[1] = space === 'oklch' ? Math.max(0, e[1]) : e[1]; tmp[2] = e[2]; return decodeColor(tmp, space); },
   };
 }
