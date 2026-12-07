@@ -20,11 +20,11 @@ const clampVec = (v: Vec2): Vec2 => ({ x: r3(clamp(v.x, NET_LIMITS.handle[0], NE
  *  consistent across desktop, touch and different canvas sizes. */
 export const MIN_HANDLE_PX = 8;
 const CARDINAL: Readonly<Record<HandleDir, Vec2>> = { t: { x: 0, y: -1 }, r: { x: 1, y: 0 }, b: { x: 0, y: 1 }, l: { x: -1, y: 0 } };
-const safeHandlePx = (v: Vec2, dir: HandleDir): Vec2 => {
+const safeHandlePx = (v: Vec2, dir: HandleDir, min = MIN_HANDLE_PX): Vec2 => {
   const l = len(v);
-  if (l >= MIN_HANDLE_PX) return v;
+  if (l >= min) return v;
   const d = l > 1e-9 ? unit(v) : CARDINAL[dir];
-  return scale(d, MIN_HANDLE_PX);
+  return scale(d, min);
 };
 
 /** Stores the node's computed (auto) handles so it can switch to a manual mode without its curves moving. */
@@ -54,11 +54,13 @@ export function storeHandle(n: NetMesh, node: NetNode, d: HandleDir, effPx: Vec2
   node.h[d] = clampVec(pxToPct(scale(effPx, 1 / k), f));
 }
 
-/** Enforces the node's mode on its handle pairs. `driver` keeps its vector; the other handle of the pair follows it. */
-export function constrainNode(node: NetNode, f: Frame, driver?: HandleDir): void {
+/** Enforces the node's mode on its handle pairs. `driver` keeps its vector; the other handle of the pair follows it.
+ *  `minPx` is the shortest handle left standing (MIN_HANDLE_PX keeps handles outside the node marker). Splitting a row or column passes 0:
+ *  the handles it computes are exactly the ones that keep the surface where it was, so they must not be lengthened. */
+export function constrainNode(node: NetNode, f: Frame, driver?: HandleDir, minPx = MIN_HANDLE_PX): void {
   if (node.mode === 'independent') {
     for (const d of HANDLE_DIRS) {
-      const v = pctToPx(node.h[d], f), safe = safeHandlePx(v, d);
+      const v = pctToPx(node.h[d], f), safe = safeHandlePx(v, d, minPx);
       node.h[d] = clampVec(pxToPct(safe, f));
     }
     return;
@@ -76,8 +78,8 @@ export function constrainNode(node: NetNode, f: Frame, driver?: HandleDir): void
       if (node.mode === 'symmetric') lenA = lenB = (la + lb) / 2;
     }
     if (len(dir) < 1e-9) continue;
-    lenA = Math.max(MIN_HANDLE_PX, lenA);
-    lenB = Math.max(MIN_HANDLE_PX, lenB);
+    lenA = Math.max(minPx, lenA);
+    lenB = Math.max(minPx, lenB);
     node.h[a] = clampVec(pxToPct(scale(dir, lenA), f));
     node.h[b] = clampVec(pxToPct(scale(dir, -lenB), f));
   }

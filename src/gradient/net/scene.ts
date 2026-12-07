@@ -4,6 +4,7 @@ import { compileDeform, displace, type Compiled } from './deform';
 import { cubicAt, cubicLength, type Cubic } from './geometry';
 import { effectLook, shapeAmount } from './fx';
 import { resolveGrid } from './grid';
+import { shaderMotionEnabled } from './animation';
 import { buildRegionRuntime, cellIndex, type RegionRuntime } from './regions';
 import { cellKey, type NetMesh } from './types';
 
@@ -23,6 +24,8 @@ export interface RenderOpts {
   ss?: 1 | 2;
   /** seconds, drives animated deformations */
   time?: number;
+  /** Include per-node shader motion influence for a grid mesh's shader source. */
+  animationMask?: boolean;
   /** upper bound of tessellated quads (safety net for extreme zoom / huge canvases) */
   maxQuads?: number;
 }
@@ -33,6 +36,8 @@ export interface CellMesh {
   xy: Float64Array;
   /** premultiplied r, g, b, alpha, grain·alpha per vertex (then soften·alpha and glow·alpha when the scene has them), [(k * (nu+1) + i) * scene.stride] */
   col: Float32Array;
+  /** Shader-motion influence at each vertex, interpolated from the four nodes of the cell. */
+  motion?: Float32Array;
   minX: number; minY: number; maxX: number; maxY: number;
 }
 
@@ -111,6 +116,11 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
     const T = hS[i * (nc - 1) + j], B = hS[(i + 1) * (nc - 1) + j], L = vS[i * nc + j], R = vS[i * nc + j + 1];
     const P00 = g.P[i * nc + j], P10 = g.P[i * nc + j + 1], P01 = g.P[(i + 1) * nc + j], P11 = g.P[(i + 1) * nc + j + 1];
     const xy = new Float64Array(count * 2), col = new Float32Array(count * stride);
+    const motion = opts.animationMask ? new Float32Array(count) : undefined;
+    const motionCorners = motion ? [
+      Number(shaderMotionEnabled(net, i, j)), Number(shaderMotionEnabled(net, i, j + 1)),
+      Number(shaderMotionEnabled(net, i + 1, j)), Number(shaderMotionEnabled(net, i + 1, j + 1)),
+    ] : null;
     for (let k = 0; k <= nvi; k++) {
       const v = k / nvi;
       for (let q = 0; q <= nuj; q++) {
@@ -158,6 +168,10 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
       const v = k / nvi, fv0 = h00(v), fv1 = h01(v);
       for (let q = 0; q <= nuj; q++) {
         const u = q / nuj, vi = k * cstride + q, o = vi * 2, c5 = vi * stride;
+        if (motion && motionCorners) {
+          motion[vi] = (1 - u) * (1 - v) * motionCorners[0] + u * (1 - v) * motionCorners[1]
+            + (1 - u) * v * motionCorners[2] + u * v * motionCorners[3];
+        }
         const x = xy[o], y = xy[o + 1];
         if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
         cc.at(u, v, enc);
@@ -183,7 +197,7 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
       }
     }
     stats.quads += nuj * nvi; stats.vertices += count;
-    cells.push({ key, i, j, nu: nuj, nv: nvi, xy, col, minX, minY, maxX, maxY });
+    cells.push({ key, i, j, nu: nuj, nv: nvi, xy, col, ...(motion ? { motion } : {}), minX, minY, maxX, maxY });
   }
   return {
     w, h, cells, base: net.base ? hexToUnit(net.base) : null, seed: net.seed, dither: net.color.dither, stats, grain: net.color.grain, stride,

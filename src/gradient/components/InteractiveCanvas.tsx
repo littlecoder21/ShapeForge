@@ -9,8 +9,13 @@ import { textMaskDataUri } from '../engine/text';
 import { bleedOf } from '../engine/geom';
 import { resolveProceduralMesh } from '../../procedural/meshSource';
 import { planPointCapacity, proceduralNeed, proceduralVectorsPerPoint } from '../../procedural/types';
+import { usesNet } from '../net/bridge';
+import { netSourceRect } from '../net/shaderBridge';
+import { subscribeNetSource, type NetSourceFrame } from '../net/netSource';
 
-interface Props { project: GradientProject; layer: GradientLayer; interactive?: boolean }
+/** `netKey`: the key under which this layer's grid-mesh canvas publishes its picture (see net/netSource.ts). A grid-mesh layer's shader reads
+ *  that picture as its colour source; without a key (or for any other layer) the shader draws from the layer's palette as before. */
+interface Props { project: GradientProject; layer: GradientLayer; interactive?: boolean; netKey?: string }
 
 const mixLayerOf = (project: GradientProject, layer: GradientLayer) =>
   project.layers.find(candidate => candidate.id === layer.shader?.mixLayerId && candidate.visible && candidate.id !== layer.id);
@@ -33,7 +38,7 @@ function deviceUniformVectors(): number {
  *
  * Resolution is no longer divided per layer here: the shared renderer owns one global budget (see
  * interactive/core/gpu/GlobalRenderBudget.ts) and decides every layer's render scale from the whole composition. */
-function InteractiveCanvasInner({ project, layer, interactive = false }: Props) {
+function InteractiveCanvasInner({ project, layer, interactive = false, netKey }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<InteractiveRenderer | null>(null);
   const config = useMemo(() => normalizeInteractiveSettings(project.shader), [project.shader]);
@@ -53,6 +58,8 @@ function InteractiveCanvasInner({ project, layer, interactive = false }: Props) 
     ...layer.shader?.controls,
     style: layer.shader?.style ?? config.style,
   }), [config, layer.shader?.controls, layer.shader?.style]);
+  /** a grid-mesh layer whose picture the shader reads; its output is the shader's own (there is no CSS gradient under it to overlay) */
+  const netLayer = !!netKey && usesNet(layer);
   const singlePassProceduralMesh = !!layer.shader?.procedural?.enabled
     && layer.shader.procedural.mode === 'full'
     && layer.shader.procedural.mesh.render === 'unified-field';
@@ -64,10 +71,10 @@ function InteractiveCanvasInner({ project, layer, interactive = false }: Props) 
     interactionColors: settings.interactionColorSource === 'layer'
       ? interactionColorsForLayer(adapted.palette)
       : settings.interactionColors,
-    renderBackend: singlePassProceduralMesh
+    renderBackend: singlePassProceduralMesh || netLayer
       ? 'webgl' as const
       : settings.renderBackend === 'webgl' && !supportsDirectShaderGeometry(layer) ? 'overlay' as const : settings.renderBackend,
-  }), [settings, layer, adapted.palette, singlePassProceduralMesh]);
+  }), [settings, layer, adapted.palette, singlePassProceduralMesh, netLayer]);
   const styleParamsKey = (layer.shader?.styleParams ?? []).join(',');
   const layerState = useMemo<InteractiveLayerState>(() => ({
     styleParams: resolveStyleParams(settings.style, layer.shader?.styleParams),
@@ -85,6 +92,20 @@ function InteractiveCanvasInner({ project, layer, interactive = false }: Props) 
   const procedural = capacityPlan?.overflow ? null : resolvedProcedural;
   const backendRef = useRef(rendererSettings.renderBackend);
   backendRef.current = rendererSettings.renderBackend;
+  /* Grid-mesh source. The shader samples the picture the layer's net canvas paints; once the shader really shows it (project output on, shader
+   * ready, a picture delivered and drawn) the net canvas underneath is hidden by the `gs-net-sourced` class, otherwise it stays visible. */
+  const netRect = useMemo(() => netSourceRect(bleedOf(layer, project.canvas)), [layer, project.canvas]); // eslint-disable-line react-hooks/exhaustive-deps
+  const netRectRef = useRef(netRect);
+  netRectRef.current = netRect;
+  const netFrameRef = useRef<NetSourceFrame | null>(null);
+  const netShownRef = useRef(false);
+  const syncNetClassRef = useRef<() => void>(() => undefined);
+  syncNetClassRef.current = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const wanted = netShownRef.current && backendRef.current === 'webgl' && rendererRef.current?.getStatus().status === 'ready';
+    canvas.parentElement?.classList.toggle('gs-net-sourced', !!wanted);
+  };
   const textMaskSize = `${100 / (1 + 2 * bleedOf(layer, project.canvas))}%`;
   const textMask = useMemo(
     () => layer.text ? textMaskDataUri(layer.text, project.canvas.w, project.canvas.h) : '',
@@ -105,13 +126,14 @@ function InteractiveCanvasInner({ project, layer, interactive = false }: Props) 
       procedural,
       onStatusChange: (value, message = '') => {
         canvas.parentElement?.classList.toggle('gs-webgl-ready', backendRef.current === 'webgl' && value === 'ready');
+        syncNetClassRef.current();
         setStatus(previous => previous.value === value && previous.message === message ? previous : { value, message });
       },
     });
     canvas.parentElement?.classList.toggle('gs-webgl-ready', rendererSettings.renderBackend === 'webgl' && renderer.getStatus().status === 'ready');
     rendererRef.current = renderer;
     return () => {
-      canvas.parentElement?.classList.remove('gs-webgl-ready');
+      canvas.parentElement?.classList.remove('gs-webgl-ready', 'gs-net-sourced');
       renderer.destroy();
       rendererRef.current = null;
     };
@@ -121,7 +143,35 @@ function InteractiveCanvasInner({ project, layer, interactive = false }: Props) 
     rendererRef.current?.update({ palette: adapted.palette, settings: rendererSettings, layer: layerState, geometry: adapted.geometry, meshPoints: adapted.meshPoints, meshBase: adapted.meshBase, layerMix, procedural });
     const canvas = canvasRef.current;
     canvas?.parentElement?.classList.toggle('gs-webgl-ready', rendererSettings.renderBackend === 'webgl' && rendererRef.current?.getStatus().status === 'ready');
+    syncNetClassRef.current();
   }, [adapted, rendererSettings, layerMix, layerState, procedural]);
+
+  // the grid mesh as the shader's source: every frame the net canvas paints is handed to the renderer, which re-uploads the texture
+  useEffect(() => {
+    if (!netLayer || !netKey) return;
+    let frames = 0;
+    const unsubscribe = subscribeNetSource(netKey, frame => {
+      netFrameRef.current = frame;
+      rendererRef.current?.update({ source: frame ? { canvas: frame.canvas, animationMask: frame.animationMask, rect: netRectRef.current, version: frame.version } : null });
+      if (!frame) { netShownRef.current = false; syncNetClassRef.current(); return; }
+      if (netShownRef.current) return;
+      // hide the net canvas only after the shader has drawn the picture once, so there is never a frame with neither
+      netShownRef.current = true;
+      frames = requestAnimationFrame(() => { frames = requestAnimationFrame(() => syncNetClassRef.current()); });
+    });
+    return () => {
+      cancelAnimationFrame(frames);
+      unsubscribe();
+      netFrameRef.current = null;
+      netShownRef.current = false;
+      rendererRef.current?.update({ source: null });
+      syncNetClassRef.current();
+    };
+  }, [netLayer, netKey]);
+  useEffect(() => {
+    const frame = netFrameRef.current;
+    if (netLayer && frame) rendererRef.current?.update({ source: { canvas: frame.canvas, animationMask: frame.animationMask, rect: netRect, version: frame.version } });
+  }, [netRect, netLayer]);
 
   return <>
     <canvas
@@ -163,6 +213,7 @@ function InteractiveCanvasInner({ project, layer, interactive = false }: Props) 
 const InteractiveCanvas = memo(InteractiveCanvasInner, (previous, next) =>
   previous.layer === next.layer
   && previous.interactive === next.interactive
+  && previous.netKey === next.netKey
   && previous.project.shader === next.project.shader
   && previous.project.canvas === next.project.canvas
   && previous.project.background === next.project.background

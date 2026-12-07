@@ -91,6 +91,7 @@ function normalizeNode(raw: unknown, fb: { x: number; y: number; color: string }
     h: { t: vec(h.t), r: vec(h.r), b: vec(h.b), l: vec(h.l) },
     mode: pick(r.mode, HANDLE_MODES, 'auto'),
   };
+  if (typeof r.shaderMotion === 'boolean') node.shaderMotion = r.shaderMotion;
   if (Array.isArray(r.off)) { const off = HANDLE_DIRS.filter(d => (r.off as unknown[]).includes(d)); if (off.length) node.off = off; }
   if (r.influence !== undefined) node.influence = num(r.influence, 0, 2, 1);
   if (r.dominance !== undefined) node.dominance = num(r.dominance, 0.25, 4, 1);

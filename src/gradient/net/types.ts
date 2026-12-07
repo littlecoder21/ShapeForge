@@ -58,6 +58,8 @@ export const NET_FALLOFF_INFO: Readonly<Record<NetFalloff, { label: string; hint
 export interface NetNode {
   x: number; y: number;
   color: string; alpha: number;
+  /** Whether shader motion affects this node; absent means interior nodes on and outer nodes off. */
+  shaderMotion?: boolean;
   /** effect amounts that travel with this node's colour (see NODE_FX_KEYS) */
   fx?: NodeFx;
   /** handle vectors relative to the node (canvas %); ignored while `mode` is 'auto' */

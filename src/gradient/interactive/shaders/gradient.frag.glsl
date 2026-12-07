@@ -68,6 +68,11 @@ uniform float uLayerMixSpeed;
 uniform sampler2D uPaletteLut;
 uniform sampler2D uLayerMixLut;
 uniform sampler2D uRuleTextureAtlas;
+uniform sampler2D uSourceTex;
+uniform sampler2D uAnimationMaskTex;
+uniform float uSourceEnabled;
+uniform float uAnimationMaskEnabled;
+uniform vec4 uSourceRect;
 uniform vec4 uPalette[8];
 uniform float uPaletteAlpha[8];
 uniform vec4 uRipples[8];
@@ -133,11 +138,11 @@ float wrapT(float t) {
   return 1.0 - abs(1.0 - 2.0 * fract(t * 0.5));
 }
 
-vec3 finish(vec3 c, vec2 uv, vec2 frag) {
+vec3 finish(vec3 c, vec2 uv, vec2 frag, float motionClock) {
   c = mix(c, 1.0 - exp(-c * 1.4), uToneMap);
   vec2 d = uv - 0.5;
   c *= 1.0 - uVignette * dot(d, d) * 1.4;
-  float h = fract(sin(dot(frag, vec2(12.9898, 78.233)) + uClock) * 43758.5453);
+  float h = fract(sin(dot(frag, vec2(12.9898, 78.233)) + motionClock) * 43758.5453);
   c += (h - 0.5) * (1.0 / 255.0 + uGrain * 0.06);
   return max(c, vec3(0.0));
 }
@@ -213,6 +218,7 @@ float rgChroma = 0.0;
 float rgAlpha = 0.0;
 float rgTime = 0.0;
 float rgSpec = 0.0;
+float sfMotionClock = 0.0;
 
 /*@RIG_FUNCTIONS*/
 
@@ -226,9 +232,30 @@ vec2 flowDomain(vec2 v, float t) {
   return v / max(uZoom, 0.05);
 }
 
+/* Grid-mesh source (texture unit 4): the net layer's own picture. uSourceRect maps the layer's UV space onto the picture
+ * (they differ only when the layer has a blur bleed). Sampling clamps to the picture's edge, so a warped lookup never opens a hole;
+ * sourceInside() masks the area outside the artwork for layers that bleed. */
+vec4 sampleSource(vec2 uv) {
+  vec2 q = (uv - uSourceRect.xy) / max(uSourceRect.zw, vec2(0.0001));
+  return texture2D(uSourceTex, clamp(q, 0.0, 1.0));
+}
+float sourceInside(vec2 uv) {
+  vec2 q = (uv - uSourceRect.xy) / max(uSourceRect.zw, vec2(0.0001));
+  return step(0.0, min(q.x, q.y)) * step(max(q.x, q.y), 1.0);
+}
+float animationInfluence(vec2 uv) {
+  if (uAnimationMaskEnabled < 0.5) return 1.0;
+  vec2 q = (uv - uSourceRect.xy) / max(uSourceRect.zw, vec2(0.0001));
+  float value = texture2D(uAnimationMaskTex, clamp(q, 0.0, 1.0)).r;
+  return smoothstep(0.05, 0.95, value);
+}
+
 void main() {
   vec2 p = vUv;
-  float t = uTime + uTimeOffset;
+  float motionAmount = animationInfluence(vUv);
+  float motionClock = uClock * motionAmount;
+  sfMotionClock = motionClock;
+  float t = uTime * motionAmount + uTimeOffset;
   vec2 pointerDelta = (p - uPointer) * vec2(uAspect, 1.0);
   float pointerDistance = length(pointerDelta);
   float pointerRatio = clamp(pointerDistance / max(0.001, uInteractionRadius), 0.0, 1.0);
@@ -246,7 +273,7 @@ void main() {
   float glitchAmount = uInteractionGlitch * pointerFalloff * uPointerActive * uInteractionStrength
     * (0.35 + velocityResponse * 0.65);
   float glitchRow = floor(p.y * (18.0 + uResolution.y * 0.08));
-  float glitchTick = floor(uClock * 20.0);
+  float glitchTick = floor(motionClock * 20.0);
   float glitchRandom = fract(sin(glitchRow * 12.9898 + glitchTick * 78.233) * 43758.5453);
   float glitchGate = step(0.76, glitchRandom);
 
@@ -259,16 +286,16 @@ void main() {
   float displacementDirection = uInteractionDisplacementMode < 0.5 ? -1.0 : 1.0;
   p += directionUv * displacement * displacementDirection;
   float interactionWarp = pointerFalloff * uPointerActive * uInteractionDistortion * velocityGain;
-  float interactionWave = sin(pointerDistance * 22.0 - uClock * (2.0 + uSpeed * 4.0));
+  float interactionWave = sin(pointerDistance * 22.0 - motionClock * (2.0 + uSpeed * 4.0));
   p += directionUv * interactionWave * interactionWarp * 0.14;
-  p += perpendicularUv * cos(pointerDistance * 14.0 + uClock * 1.7) * interactionWarp * 0.09;
+  p += perpendicularUv * cos(pointerDistance * 14.0 + motionClock * 1.7) * interactionWarp * 0.09;
   p.x += (glitchRandom - 0.5) * glitchAmount * glitchGate * 0.075 / max(uAspect, 0.001);
 
   float rippleGlow = 0.0;
   for (int i = 0; i < 8; i++) {
     if (float(i) >= uRippleCount) break;
     vec4 ripple = uRipples[i];
-    float age = max(0.0, uClock - ripple.z);
+    float age = max(0.0, motionClock - ripple.z);
     vec2 dr = (p - ripple.xy) * vec2(uAspect, 1.0);
     float radius = length(dr) + 0.0001;
     float front = age * uRippleSpeed;
@@ -283,7 +310,7 @@ void main() {
   float n = field(centered * uDistortionScale + (2.0 * uTurbulence) * r + vec2(t * 0.13, -t * 0.09));
   vec2 warped = centered;
   float turbulence = field(warped * uDistortionScale * 2.1 + (2.0 * uTurbulence) * r + vec2(t * 0.17, t * 0.11));
-  float breathMul = 1.0 + uBreath * sin(uClock * uBreathRate * 6.2831853);
+  float breathMul = 1.0 + uBreath * sin(motionClock * uBreathRate * 6.2831853);
   warped += vec2(turbulence, n) * uDistortion * breathMul * (0.25 + uTurbulence);
   vec2 surfaceGradient = vec2(0.0);
   if (uSheen > 0.0 || uStyle > 2.5 && uStyle < 3.5) {
@@ -692,10 +719,15 @@ void main() {
     styleChroma = lfChroma;
   }
 
-  float colorDistortion = interactionWarp * (interactionWave * 0.12 + cos(pointerDistance * 13.0 + uClock) * 0.06);
+  float colorDistortion = interactionWarp * (interactionWave * 0.12 + cos(pointerDistance * 13.0 + motionClock) * 0.06);
   colorPosition = wrapT(colorPosition + colorDistortion + displacement * displacementDirection * 0.8 + rgPal);
   cssPosition = clamp(cssPosition + colorDistortion, 0.0, 1.0);
   vec4 color = samplePalette(colorPosition);
+  if (uSourceEnabled > 0.5) {
+    /* the grid mesh itself, read through the style / flow / distortion / pointer warp; its own alpha and outline are kept */
+    vec4 sourceColor = sampleSource(warped / vec2(uAspect, 1.0) + 0.5);
+    color = vec4(sourceColor.rgb, sourceColor.a * sourceInside(p));
+  }
   color.rgb += styleTrailColor * (0.45 + styleChroma * 0.75);
   color.rgb += vec3(styleTrail * styleChroma * 0.16, styleTrail * 0.05, styleTrail * styleChroma * 0.28);
   color.rgb += samplePalette(wrapT(colorPosition + 0.06)).rgb * rimLight * 0.22;
@@ -705,9 +737,9 @@ void main() {
     color.a = meshColor.a;
   }
   if (uLayerMixEnabled > 0.5) {
-    float mixMotion = sin(uClock * uLayerMixSpeed + colorPosition * 6.2831853 + n * 2.0) * 0.055;
+    float mixMotion = sin(motionClock * uLayerMixSpeed + colorPosition * 6.2831853 + n * 2.0) * 0.055;
     vec4 otherLayer = texture2D(uLayerMixLut, vec2(wrapT(colorPosition + mixMotion), 0.5));
-    float mixAmount = clamp(uLayerMixStrength * (0.72 + 0.18 * sin(uClock * uLayerMixSpeed + n * 3.0) + influence * 0.45), 0.0, 1.0) * otherLayer.a;
+    float mixAmount = clamp(uLayerMixStrength * (0.72 + 0.18 * sin(motionClock * uLayerMixSpeed + n * 3.0) + influence * 0.45), 0.0, 1.0) * otherLayer.a;
     color.rgb = mix(color.rgb, blendLayerColors(color.rgb, otherLayer.rgb, uLayerMixMode), mixAmount);
   }
   if (rgChroma != 0.0) {
@@ -721,7 +753,7 @@ void main() {
   }
   float pointerGlow = exp(-pointerDistance * pointerDistance / max(0.0001, uInteractionRadius * uInteractionRadius * 0.32));
   float glow = pointerGlow * uPointerActive * uGlow * uInteractionStrength * (1.0 + velocityResponse);
-  float interactionColorPosition = fract(pointerDistance / max(0.001, uInteractionRadius) + uClock * uInteractionColorSpeed);
+  float interactionColorPosition = fract(pointerDistance / max(0.001, uInteractionRadius) + motionClock * uInteractionColorSpeed);
   vec3 paletteHighlight = sampleInteractionPalette(interactionColorPosition);
   vec3 highlight = mix(uInteractionColor, paletteHighlight, uInteractionColorMix);
   if (uSheen > 0.0) {
@@ -735,6 +767,11 @@ void main() {
   alpha *= clamp(uIntensity, 0.0, 1.0);
   if (uProjectOutput < 0.5) alpha *= clamp(0.62 + glow * 0.6 + rippleGlow * 0.5, 0.0, 1.0);
   vec4 cssColor = samplePalette(cssPosition);
+  if (uSourceEnabled > 0.5) {
+    /* shader mix 0 = the plain grid mesh */
+    vec4 plainSource = sampleSource(p);
+    cssColor = vec4(plainSource.rgb, plainSource.a * sourceInside(p));
+  }
   float shaderMix = uGradientKind < 2.5 ? clamp(uShaderMix, 0.0, 1.0) : 1.0;
   color.rgb = mix(cssColor.rgb, color.rgb, shaderMix);
   alpha = mix(uProjectOutput > 0.5 ? cssColor.a : 0.0, alpha, shaderMix);
@@ -750,6 +787,6 @@ void main() {
   color.rgb = mix(color.rgb, highlight, clamp(rippleGlow, 0.0, 0.85));
   float interactionAlpha = clamp(rgAlpha + rgSpec * 0.6 + rippleGlow * 0.5, 0.0, 0.85);
   alpha = 1.0 - (1.0 - alpha) * (1.0 - interactionAlpha);
-  color.rgb = finish(color.rgb, vUv, gl_FragCoord.xy);
+  color.rgb = finish(color.rgb, vUv, gl_FragCoord.xy, motionClock);
   gl_FragColor = vec4(color.rgb, alpha);
 }

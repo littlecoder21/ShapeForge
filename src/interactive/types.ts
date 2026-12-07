@@ -150,6 +150,16 @@ export interface InteractiveUpdate {
   meshBase?: string;
   /** the layer's procedural engine; null / disabled = the manual gradient only */
   procedural?: ProceduralConfig | null;
+  /** a picture the shader reads instead of the palette (the grid mesh): null = none. `rect` maps the layer's UV space onto the picture
+   *  as [offsetX, offsetY, scaleX, scaleY]; `version` changes whenever the picture was repainted, so the texture is uploaded again. */
+  source?: InteractiveSource | null;
+}
+
+export interface InteractiveSource {
+  canvas: HTMLCanvasElement;
+  animationMask?: HTMLCanvasElement;
+  rect: [number, number, number, number];
+  version: number;
 }
 
 export type InteractiveRendererStatus = 'ready' | 'compiling' | 'fallback' | 'context-lost' | 'error';

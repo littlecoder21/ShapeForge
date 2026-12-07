@@ -10,6 +10,10 @@ import { assembleProceduralShader } from '../procedural/glsl';
 import { injectMotionGlsl } from '../motion/glsl';
 import { isProceduralActive, proceduralSignature, type ProceduralConfig } from '../procedural/types';
 import { resolveProceduralMesh, type MeshLike } from '../procedural/meshSource';
+import { usesNet } from '../gradient/net/bridge';
+import { netAnimationMaskUri, netBakeUri } from '../gradient/net/canvas';
+import { netSourceRect } from '../gradient/net/shaderBridge';
+import { bleedOf } from '../gradient/engine/geom';
 import { ruleTextureAtlasDataUri } from '../gradient/interactive/rig/textureAtlas';
 import { shapeCellsBase64 } from '../gradient/interactive/rig/shapeField';
 import fragmentShaderTemplate from '../gradient/interactive/shaders/gradient.frag.glsl?raw';
@@ -89,6 +93,9 @@ export function shaderRuntime(fragmentSources: string | string[], rootExpression
   const meshBase = JSON.parse(canvas.dataset.shaderMeshBase || '""');
   const layerMix = JSON.parse(canvas.dataset.shaderMixSettings || '{}');
   const layerState = JSON.parse(canvas.dataset.shaderLayer || '{"styleParams":[0,0,0,0],"reaction":1}');
+  const sourceUri = canvas.dataset.shaderSource || '';
+  const sourceAnimationMaskUri = canvas.dataset.shaderMotionMask || '';
+  const sourceRect = JSON.parse(canvas.dataset.shaderSourceRect || '[0,0,1,1]');
   const rig = settings.rig || { gain: 1, rules: [], physics: {} };
   const physics = rig.physics || {};
   const reaction = typeof layerState.reaction === 'number' ? layerState.reaction : 1;
@@ -97,7 +104,7 @@ export function shaderRuntime(fragmentSources: string | string[], rootExpression
   if (!gl) gl = canvas.getContext('webgl', glOptions);
   if (!gl) { canvas.dataset.shaderStatus = 'fallback'; return; }
   let program = null, buffer = null, paletteTexture = null, layerMixTexture = null, locations = {}, positionAttribute = -1, uvAttribute = -1;
-  let ruleAtlasTexture = null, shapeAtlasTexture = null;
+  let ruleAtlasTexture = null, shapeAtlasTexture = null, sourceTexture = null, sourceAnimationMaskTexture = null;
   const ruleAtlasSource = settings.ruleAtlas || '';
   const shapeCells = settings.shapeCells || null;
   let frameId = 0, lastFrame = 0, clock = 0, shaderTime = 0, visible = true, lost = false;
@@ -325,6 +332,53 @@ export function shaderRuntime(fragmentSources: string | string[], rootExpression
       };
       atlasImage.src = ruleAtlasSource;
     }
+    // grid-mesh source: the layer's mesh picture is decoded asynchronously; until it is on the GPU the shader draws from the palette
+    sourceTexture = null;
+    if (sourceUri) {
+      const sourceImage = new Image();
+      sourceImage.onload = () => {
+        if (lost || !gl || !program) return;
+        const texture = gl.createTexture();
+        if (!texture) return;
+        gl.activeTexture(gl.TEXTURE4);
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sourceImage);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+        if (gl.getError() !== gl.NO_ERROR) { gl.deleteTexture(texture); return; }
+        if (sourceTexture) gl.deleteTexture(sourceTexture);
+        sourceTexture = texture;
+        schedule();
+      };
+      sourceImage.src = sourceUri;
+    }
+    sourceAnimationMaskTexture = null;
+    if (sourceAnimationMaskUri) {
+      const maskImage = new Image();
+      maskImage.onload = () => {
+        if (lost || !gl || !program) return;
+        const texture = gl.createTexture();
+        if (!texture) return;
+        gl.activeTexture(gl.TEXTURE5);
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, maskImage);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+        if (gl.getError() !== gl.NO_ERROR) { gl.deleteTexture(texture); return; }
+        if (sourceAnimationMaskTexture) gl.deleteTexture(sourceAnimationMaskTexture);
+        sourceAnimationMaskTexture = texture;
+        schedule();
+      };
+      maskImage.src = sourceAnimationMaskUri;
+    }
     gl.uniform1i(locations.uPaletteLut, 0);
     gl.uniform1i(locations.uLayerMixLut, 1);
     canvas.dataset.shaderStatus = 'ready';
@@ -430,6 +484,15 @@ export function shaderRuntime(fragmentSources: string | string[], rootExpression
     gl.uniform1i(locations.uRuleTextureAtlas, 2);
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, shapeAtlasTexture);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
+    gl.uniform1i(locations.uSourceTex, 4);
+    gl.uniform1f(locations.uSourceEnabled, sourceTexture ? 1 : 0);
+    gl.uniform4f(locations.uSourceRect, sourceRect[0], sourceRect[1], sourceRect[2], sourceRect[3]);
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, sourceAnimationMaskTexture);
+    gl.uniform1i(locations.uAnimationMaskTex, 5);
+    gl.uniform1f(locations.uAnimationMaskEnabled, sourceAnimationMaskTexture ? 1 : 0);
     gl.uniform1i(locations.uRuleShapeAtlas, 3);
     gl.uniform1f(locations.uStopCount, maxStops);
     gl.uniform4fv(locations['uPalette[0]'], colors);
@@ -604,6 +667,8 @@ export function shaderRuntime(fragmentSources: string | string[], rootExpression
     if (layerMixTexture) gl.deleteTexture(layerMixTexture);
     if (ruleAtlasTexture) gl.deleteTexture(ruleAtlasTexture);
     if (shapeAtlasTexture) gl.deleteTexture(shapeAtlasTexture);
+    if (sourceTexture) gl.deleteTexture(sourceTexture);
+    if (sourceAnimationMaskTexture) gl.deleteTexture(sourceAnimationMaskTexture);
   };
   });
 })(${rootExpression});
@@ -630,6 +695,22 @@ function exportedSettings(entry: { settings: InteractiveSettings; procedural: Pr
     ...(atlas ? { ruleAtlas: atlas } : {}),
     ...(Object.keys(cells).length ? { shapeCells: cells } : {}),
   };
+}
+
+/** The grid mesh a net layer's shader reads, as a PNG data URI (empty when it cannot be drawn, e.g. no canvas in this environment). */
+function exportedNetSource(layer: GradientLayer, project: GradientProject): string {
+  try {
+    return layer.net ? netBakeUri(layer.net, project.canvas) : '';
+  } catch {
+    return '';
+  }
+}
+function exportedNetAnimationMask(layer: GradientLayer, project: GradientProject): string {
+  try {
+    return layer.net ? netAnimationMaskUri(layer.net, project.canvas) : '';
+  } catch {
+    return '';
+  }
 }
 
 function makeDocument(project: GradientProject, useMarkers = false, build: { background?: boolean; overlay?: boolean } = {}) {
@@ -679,7 +760,7 @@ function makeDocument(project: GradientProject, useMarkers = false, build: { bac
       } : {}),
       style,
       ...(layer.shader?.controls ?? {}),
-      renderBackend: unifiedProceduralMesh ? 'webgl' : defaultSettings.renderBackend === 'webgl' && !supportsDirectShaderGeometry(layer) ? 'overlay' : defaultSettings.renderBackend,
+      renderBackend: unifiedProceduralMesh || usesNet(layer) ? 'webgl' : defaultSettings.renderBackend === 'webgl' && !supportsDirectShaderGeometry(layer) ? 'overlay' : defaultSettings.renderBackend,
       },
       adapter,
     };
@@ -720,9 +801,12 @@ function makeDocument(project: GradientProject, useMarkers = false, build: { bac
     const layerMixLut = entry.layerMix.palette.length
       ? encodePaletteLut(bakePaletteLut(entry.layerMix.palette, entry.layerMix.space))
       : '';
-    const attributes = useMarkers
+    // a grid-mesh layer: the shader reads the mesh itself, baked once at export time (an animated mesh is exported as its first frame)
+    const netSource = entry.layer && usesNet(entry.layer) ? exportedNetSource(entry.layer, project) : '';
+    const netMotionMask = entry.layer && usesNet(entry.layer) ? exportedNetAnimationMask(entry.layer, project) : '';
+    const attributes = (useMarkers
       ? `data-shader-settings="__SHADER_CONFIG_${index}__" data-shader-fragment="${entry.fragmentIndex}" data-shader-palette="__SHADER_PALETTE_${index}__" data-shader-geometry="__SHADER_GEOMETRY_${index}__" data-shader-mesh-points="__SHADER_MESH_POINTS_${index}__" data-shader-mesh-base="__SHADER_MESH_BASE_${index}__" data-shader-lut="__SHADER_LUT_${index}__" data-shader-mix-settings="__SHADER_MIX_CONFIG_${index}__" data-shader-mix-lut="__SHADER_MIX_LUT_${index}__" data-shader-layer="__SHADER_LAYER_${index}__"`
-      : `data-shader-settings="${escapeAttribute(exportedSettings(entry))}" data-shader-fragment="${entry.fragmentIndex}" data-shader-palette="${escapeAttribute(entry.adapter.palette)}" data-shader-geometry="${escapeAttribute(entry.adapter.geometry)}" data-shader-mesh-points="${escapeAttribute(entry.adapter.meshPoints)}" data-shader-mesh-base="${escapeAttribute(entry.adapter.meshBase)}" data-shader-lut="${paletteLut}" data-shader-mix-settings="${escapeAttribute(entry.layerMix)}" data-shader-mix-lut="${layerMixLut}" data-shader-layer="${escapeAttribute(entry.layerState)}"`;
+      : `data-shader-settings="${escapeAttribute(exportedSettings(entry))}" data-shader-fragment="${entry.fragmentIndex}" data-shader-palette="${escapeAttribute(entry.adapter.palette)}" data-shader-geometry="${escapeAttribute(entry.adapter.geometry)}" data-shader-mesh-points="${escapeAttribute(entry.adapter.meshPoints)}" data-shader-mesh-base="${escapeAttribute(entry.adapter.meshBase)}" data-shader-lut="${paletteLut}" data-shader-mix-settings="${escapeAttribute(entry.layerMix)}" data-shader-mix-lut="${layerMixLut}" data-shader-layer="${escapeAttribute(entry.layerState)}"`) + (netSource ? ` data-shader-source="${netSource}" data-shader-motion-mask="${netMotionMask}" data-shader-source-rect="${escapeAttribute(netSourceRect(bleedOf(entry.layer!, project.canvas)))}"` : '');
     // a section background sits behind the page content, so it never takes pointer events itself (the runtime reads them from the section)
     const canvas = `<canvas data-shader-canvas ${attributes} aria-hidden="true" style="position:absolute;inset:0;z-index:1;width:100%;height:100%;${build.background || build.overlay ? 'pointer-events:none' : 'pointer-events:auto;touch-action:pan-y'}"></canvas>`;
     if (row) {

@@ -11,6 +11,7 @@ import NetLiveCanvas from './net/NetLiveCanvas';
 import { bleedOf } from '../engine/geom';
 import { usesHalftone } from '../halftone/bridge';
 import { usesNet } from '../net/bridge';
+import { netSourceKey } from '../net/netSource';
 import { rasterizeMeshLayer } from '../engine/meshField';
 import type { TrailFxRuntime } from '../interactive/trailfx/runtime';
 
@@ -66,14 +67,15 @@ function LayeredArt({ project: source, rootClass, playing = false, interactiveSh
       {project.shader?.enabled && l.shader?.enabled && (project.shader.renderBackend !== 'css'
         || (l.shader.procedural?.enabled && l.shader.procedural.mode === 'full' && l.shader.procedural.mesh.render === 'unified-field'))
         && (!singleLayer.active || l.id === singleLayer.hostId)
-        && <InteractiveCanvas project={project} layer={l} interactive={interactiveShaders} />}
+        && <InteractiveCanvas project={project} layer={l} interactive={interactiveShaders} netKey={net ? netSourceKey(rootClass, l.id) : undefined} />}
       {meshFieldEnabled && <MeshFieldCanvas
         layer={l}
         canvas={project.canvas}
         animationKey={`${rootClass}-${stableNames.cls(l)}`}
         animationScale={1 + 2 * bleedOf(l, project.canvas)}
       />}
-      {net && <NetLiveCanvas net={l.net!} canvas={project.canvas} bleed={bleedOf(l, project.canvas)} playing={playing} animation={l.anim} testId={`gs-net-${l.id}`} />}
+      {net && <NetLiveCanvas net={l.net!} canvas={project.canvas} bleed={bleedOf(l, project.canvas)} playing={playing} animation={l.anim} testId={`gs-net-${l.id}`}
+        sourceKey={project.shader?.enabled && l.shader?.enabled ? netSourceKey(rootClass, l.id) : undefined} />}
       {halftone && <HalftoneCanvas doc={l.halftone!} canvas={project.canvas} bleed={bleedOf(l, project.canvas)} playing={playing} testId={`gs-halftone-${l.id}`} sourceRaster={halftoneSources.get(l.id)} sourceKey={halftoneSources.get(l.id)?.key} trailFxRuntimeRef={trailFxRuntimeRef} />}
       {l.text
         ? <span className="g-text">{l.text.content}</span>

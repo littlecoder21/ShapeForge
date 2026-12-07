@@ -176,6 +176,38 @@ export function rasterizeScene(scene: Scene, ss: 1 | 2): Uint8ClampedArray {
   return out;
 }
 
+/** Rasterises the node shader-motion influence into an RGBA mask at a bounded resolution. */
+export function rasterizeAnimationMask(scene: Scene, maxEdge = 512): { data: Uint8ClampedArray; w: number; h: number } {
+  const scale = Math.min(1, maxEdge / Math.max(scene.w, scene.h));
+  const w = Math.max(1, Math.round(scene.w * scale)), h = Math.max(1, Math.round(scene.h * scale));
+  const acc = new Float32Array(w * h * 5);
+  for (const cell of scene.cells) {
+    if (!cell.motion) throw new Error('Shader motion mask data was not included in the net scene');
+    const vertices = cell.motion.length, colors = new Float32Array(vertices * 5);
+    for (let i = 0; i < vertices; i++) {
+      const offset = i * 5, value = cell.motion[i];
+      colors[offset] = value; colors[offset + 1] = value; colors[offset + 2] = value;
+      colors[offset + 3] = 1;
+    }
+    const stride = cell.nu + 1;
+    for (let row = 0; row < cell.nv; row++) for (let col = 0; col < cell.nu; col++) {
+      const i00 = row * stride + col, i10 = i00 + 1, i01 = i00 + stride, i11 = i01 + 1;
+      const x0 = cell.xy[i00 * 2] * scale, y0 = cell.xy[i00 * 2 + 1] * scale;
+      const x1 = cell.xy[i10 * 2] * scale, y1 = cell.xy[i10 * 2 + 1] * scale;
+      const x2 = cell.xy[i01 * 2] * scale, y2 = cell.xy[i01 * 2 + 1] * scale;
+      const x3 = cell.xy[i11 * 2] * scale, y3 = cell.xy[i11 * 2 + 1] * scale;
+      fillTriangle(acc, w, 5, 0, h, x0, y0, x1, y1, x3, y3, colors, i00 * 5, i10 * 5, i11 * 5);
+      fillTriangle(acc, w, 5, 0, h, x0, y0, x3, y3, x2, y2, colors, i00 * 5, i11 * 5, i01 * 5);
+    }
+  }
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    const channel = Math.round(Math.max(0, Math.min(1, acc[i * 5])) * 255), offset = i * 4;
+    data[offset] = channel; data[offset + 1] = channel; data[offset + 2] = channel; data[offset + 3] = 255;
+  }
+  return { data, w, h };
+}
+
 /** Renders a net mesh to RGBA bytes (pure CPU, runs in Node and in the browser). */
 export function renderNetPixels(net: NetMesh, w: number, h: number, opts: RenderOpts = {}): { data: Uint8ClampedArray; stats: RenderStats; scene: Scene } {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();

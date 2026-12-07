@@ -1,7 +1,7 @@
 import { pngDataUri } from '../engine/png';
 import { applyLocalEffects, hasLocalEffects, type LocalEffectsReport } from './effects';
-import { renderNetPixels, type RenderStats } from './raster';
-import type { RenderOpts } from './scene';
+import { rasterizeAnimationMask, renderNetPixels, type RenderStats } from './raster';
+import { buildScene, type RenderOpts } from './scene';
 import type { NetMesh } from './types';
 
 /* Browser side of the renderer: paints the CPU result into a canvas, adds the local (region / cell) effects and bakes still images. */
@@ -14,7 +14,7 @@ export interface NetCanvasOpts extends RenderOpts {
 }
 
 /** Draws the mesh into `canvas` at w × h. The canvas is only resized when it has to be (resizing clears it and flickers). */
-export function renderNetToCanvas(canvas: HTMLCanvasElement, net: NetMesh, w: number, h: number, o: NetCanvasOpts = {}): { stats: RenderStats; fx: LocalEffectsReport } {
+export function renderNetToCanvas(canvas: HTMLCanvasElement, net: NetMesh, w: number, h: number, o: NetCanvasOpts = {}): { stats: RenderStats; fx: LocalEffectsReport; animationMask?: { data: Uint8ClampedArray; w: number; h: number } } {
   w = Math.max(1, Math.round(w)); h = Math.max(1, Math.round(h));
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== h) canvas.height = h;
@@ -25,7 +25,7 @@ export function renderNetToCanvas(canvas: HTMLCanvasElement, net: NetMesh, w: nu
   image.data.set(data);
   ctx.putImageData(image, 0, 0);
   const fx = o.effects !== false && hasLocalEffects(net) ? applyLocalEffects(ctx, net, scene, w, h, w / Math.max(1, o.refW ?? w)) : { applied: 0, skipped: [] };
-  return { stats, fx };
+  return { stats, fx, ...(o.animationMask ? { animationMask: rasterizeAnimationMask(scene) } : {}) };
 }
 
 /** Paints the mesh into an existing 2D context at the project's pixel size × scale (used by the PNG exporter). */
@@ -52,4 +52,13 @@ export function netBakeUri(net: NetMesh, canvas: { w: number; h: number }, maxEd
   if (bakeCache.size > 8) bakeCache.delete(bakeCache.keys().next().value as string);
   bakeCache.set(key, uri);
   return uri;
+}
+
+/** The grid mesh's per-node shader-motion mask, sized like its baked shader source. */
+export function netAnimationMaskUri(net: NetMesh, canvas: { w: number; h: number }, maxEdge = 512): string {
+  const k = Math.min(1, maxEdge / Math.max(canvas.w, canvas.h));
+  const w = Math.max(1, Math.round(canvas.w * k)), h = Math.max(1, Math.round(canvas.h * k));
+  const scene = buildScene(net, w, h, { quality: 'full', maxQuads: 120_000, animationMask: true });
+  const mask = rasterizeAnimationMask(scene, maxEdge);
+  return pngDataUri(mask.data, mask.w, mask.h);
 }

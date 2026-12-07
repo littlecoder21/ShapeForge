@@ -6,6 +6,7 @@ import type { NetMesh } from '../../net/types';
 import type { Scene } from '../../net/scene';
 import { animateNet, hasNetAnimation } from '../../net/animation';
 import type { LayerAnimation } from '../../engine/model';
+import { clearNetSource, publishNetSource } from '../../net/netSource';
 
 /* Preview rasterization runs off the UI thread; only the newest queued mesh is rendered, so input and SVG handles stay responsive.
  * While a node is dragged every finished frame is painted (they arrive in order, so the picture only ever moves forward) instead of
@@ -28,6 +29,7 @@ interface RenderJob {
   refW: number;
   quality: 'draft' | 'full';
   time: number;
+  animationMask: boolean;
 }
 
 interface RenderResponse {
@@ -35,12 +37,17 @@ interface RenderResponse {
   w: number;
   h: number;
   pixels?: ArrayBuffer;
+  animationMask?: ArrayBuffer;
+  animationMaskW?: number;
+  animationMaskH?: number;
   scene?: Scene;
   error?: string;
 }
 
-function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, animation, testId }: { net: NetMesh; canvas: { w: number; h: number }; bleed?: number; playing?: boolean; animation?: LayerAnimation; testId?: string }) {
+/** `sourceKey`: when set, every painted frame is also offered to the layer's shader as its source texture (see net/netSource.ts). */
+function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, animation, testId, sourceKey }: { net: NetMesh; canvas: { w: number; h: number }; bleed?: number; playing?: boolean; animation?: LayerAnimation; testId?: string; sourceKey?: string }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const motionMaskRef = useRef<HTMLCanvasElement>(null);
   const clock = useRef(0);
   const inFlightRef = useRef<RenderJob | null>(null);
   const pendingRef = useRef<RenderJob | null>(null);
@@ -52,12 +59,35 @@ function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, animation, tes
   const draftPx = useRef(DRAFT_PX), draftMs = useRef(0), draftSeen = useRef(0), sentAt = useRef(0);
   const animated = isAnimated(net.deform) || hasNetAnimation(animation);
   const W = canvas.w, H = canvas.h;
+  const keyRef = useRef(sourceKey);
+  keyRef.current = sourceKey;
+  /** tells the layer's shader (if any) that the picture changed */
+  const painted = useRef(false);
+  const offer = () => { painted.current = true; const el = ref.current, mask = motionMaskRef.current, key = keyRef.current; if (el && mask?.width && mask.height && key) publishNetSource(key, el, mask); };
+  useEffect(() => {
+    if (!sourceKey) {
+      if (motionMaskRef.current) { motionMaskRef.current.width = 0; motionMaskRef.current.height = 0; }
+      return;
+    }
+    if (painted.current) offer();   // a fresh key on an already painted canvas (the blank canvas before the first frame is never offered)
+    return () => clearNetSource(sourceKey);
+  }, [sourceKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const paintSync = (job: RenderJob) => {
     const el = ref.current;
     if (!el) return;
     try {
-      renderNetToCanvas(el, job.net, job.w, job.h, { quality: job.quality, time: job.time, refW: job.refW, effects: job.quality === 'full' });
+      const result = renderNetToCanvas(el, job.net, job.w, job.h, {
+        quality: job.quality, time: job.time, refW: job.refW, effects: job.quality === 'full', animationMask: job.animationMask,
+      });
+      if (result.animationMask && motionMaskRef.current) {
+        const mask = motionMaskRef.current, { data, w, h } = result.animationMask;
+        mask.width = w; mask.height = h;
+        const maskContext = mask.getContext('2d');
+        if (!maskContext) throw new Error('Could not create a canvas context for the grid mesh shader-motion mask');
+        maskContext.putImageData(new ImageData(new Uint8ClampedArray(data), w, h), 0, 0);
+      }
+      offer();
     } catch (error) {
       console.error('Grid mesh render failed', error);
     }
@@ -113,12 +143,21 @@ function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, animation, tes
       try {
         const image = new ImageData(new Uint8ClampedArray(response.pixels), response.w, response.h);
         ctx.putImageData(image, 0, 0);
+        if (response.animationMask && motionMaskRef.current) {
+          const mask = motionMaskRef.current, width = response.animationMaskW ?? response.w, height = response.animationMaskH ?? response.h;
+          mask.width = width; mask.height = height;
+          const maskContext = mask.getContext('2d');
+          if (!maskContext) throw new Error('Could not create a canvas context for the grid mesh shader-motion mask');
+          maskContext.putImageData(new ImageData(new Uint8ClampedArray(response.animationMask), width, height), 0, 0);
+        }
         if (response.scene && hasLocalEffects(job.net)) {
           applyLocalEffects(ctx, job.net, response.scene, response.w, response.h, response.w / Math.max(1, job.refW));
         }
       } catch (error) {
         console.error('Grid mesh preview paint failed', error);
+        return;
       }
+      offer();
     };
     /** Keeps the draft size where a frame takes about one display frame: smaller when the machine is slow, larger when it has room. */
     const adapt = (job: RenderJob) => {
@@ -169,7 +208,7 @@ function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, animation, tes
     const render = (quality: 'draft' | 'full', time: number) => {
       const [w, h] = dims(W, H, quality === 'full' ? FULL_PX : draftPx.current);
       const animatedNet = animateNet(net, time, animation);
-      submitRef.current?.({ id: ++idRef.current, version, net: animatedNet, w, h, refW: W, quality, time });
+      submitRef.current?.({ id: ++idRef.current, version, net: animatedNet, w, h, refW: W, quality, time, animationMask: !!keyRef.current });
     };
     if (animated && playing) {
       const t0 = performance.now() - clock.current;
@@ -181,10 +220,13 @@ function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, animation, tes
       idle = window.setTimeout(() => { if (alive) render('full', clock.current / 1000); }, IDLE_MS);
     }
     return () => { alive = false; cancelAnimationFrame(raf); cancelAnimationFrame(loop); window.clearTimeout(idle); };
-  }, [net, W, H, animated, playing, animation]);
+  }, [net, W, H, animated, playing, animation, sourceKey]);
 
   const share = 1 / (1 + 2 * bleed);
-  return <canvas ref={ref} className="gs-net-canvas" role="img" aria-label="Grid mesh artwork" data-testid={testId ?? 'gs-net-canvas'}
-    style={{ position: 'absolute', left: `${bleed * share * 100}%`, top: `${bleed * share * 100}%`, width: `${share * 100}%`, height: `${share * 100}%`, pointerEvents: 'none' }} />;
+  return <>
+    <canvas ref={ref} className="gs-net-canvas" role="img" aria-label="Grid mesh artwork" data-testid={testId ?? 'gs-net-canvas'}
+      style={{ position: 'absolute', left: `${bleed * share * 100}%`, top: `${bleed * share * 100}%`, width: `${share * 100}%`, height: `${share * 100}%`, pointerEvents: 'none' }} />
+    <canvas ref={motionMaskRef} aria-hidden="true" style={{ display: 'none' }} />
+  </>;
 }
 export default memo(NetLiveCanvas);

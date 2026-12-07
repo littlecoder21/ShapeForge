@@ -4,6 +4,8 @@ import { rampRange, smoothedRamp } from '../engine/ramp';
 import { bleedOf, radii } from '../engine/geom';
 import type { ShaderGeometry, ShaderMeshPoint, ShaderStop } from './types';
 import type { MeshLike } from '../../procedural/meshSource';
+import { usesNet } from '../net/bridge';
+import { netPaletteStops } from '../net/shaderBridge';
 
 interface PaletteGroup {
   layer: GradientLayer;
@@ -36,6 +38,8 @@ export function supportsDirectShaderGeometry(layer: GradientLayer): boolean {
 }
 
 function layerPalette(layer: GradientLayer): ShaderStop[] {
+  // a grid mesh is a placeholder linear layer: its palette is the mesh's own colours (the picture itself reaches the shader as a texture)
+  if (usesNet(layer)) return netPaletteStops(layer.net!);
   if (layer.type === 'mesh' && layer.mesh.points.length) {
     return [...layer.mesh.points]
       .sort((a, b) => a.x - b.x)
@@ -86,6 +90,7 @@ export function gradientLayerToShader(layer: GradientLayer, project: GradientPro
     ];
     notes.push('This layer has no color stops; the shader is using its fallback palette.');
   }
+  if (usesNet(layer)) notes.push('Grid mesh · the shader reads the generated mesh. Shader mix 0 shows the plain mesh.');
   if (layer.type === 'curve') notes.push('Curve geometry remains CSS-backed; the shader adds an interactive overlay.');
   if (layer.type === 'noise') notes.push('Noise geometry remains CSS-backed; the shader adds an interactive overlay.');
   if (layer.repeating) notes.push('Repeating gradient geometry remains CSS-backed; the WebGL shader adds effects over the CSS gradient.');

@@ -37,16 +37,16 @@ export function setNodePositions(net: NetMesh, pos: Record<string, { x: number; 
   return n;
 }
 
-export type NodePatch = Partial<Pick<NetNode, 'color' | 'alpha' | 'influence' | 'dominance' | 'tension' | 'softness' | 'spread' | 'falloff' | 'customFalloff' | 'boundarySharpness' | 'stretch' | 'locked' | 'hidden' | 'label'>>;
+export type NodePatch = Partial<Pick<NetNode, 'color' | 'alpha' | 'influence' | 'dominance' | 'tension' | 'softness' | 'spread' | 'falloff' | 'customFalloff' | 'boundarySharpness' | 'stretch' | 'shaderMotion' | 'locked' | 'hidden' | 'label'>>;
 export function patchNodes(net: NetMesh, keys: Iterable<string>, patch: NodePatch): NetMesh {
   const n = cloneNet(net);
   for (const k of keys) {
     const node = n.nodes[k];
     if (!node) continue;
     // lock state itself must stay editable on a locked node; everything else is protected
-    if (node.locked && !('locked' in patch)) continue;
+    if (node.locked && !('locked' in patch) && !('shaderMotion' in patch)) continue;
     for (const [f, v] of Object.entries(patch) as [keyof NodePatch, unknown][]) {
-      if (v === undefined || v === false || (v === '' && f === 'label') ||
+      if (v === undefined || (v === false && f !== 'shaderMotion') || (v === '' && f === 'label') ||
         ((f === 'influence' || f === 'dominance' || f === 'tension' || f === 'spread' || f === 'stretch' || f === 'customFalloff') && v === 1) ||
         ((f === 'softness' || f === 'boundarySharpness') && v === 0.5) ||
         (f === 'falloff' && v === 'smoothstep')) delete (node as unknown as Record<string, unknown>)[f];

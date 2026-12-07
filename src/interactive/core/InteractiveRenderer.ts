@@ -5,7 +5,7 @@ import { PointerManager } from '../../gradient/interactive/input/PointerManager'
 import { activeRules, rigSignature, type InteractionRig } from '../../gradient/interactive/rig/model';
 import { createRigBuffers, evaluateRig, idleMotionPoint, packTrail, type PointerFrame } from '../../gradient/interactive/rigRuntime';
 import { resolveStyleParams, SHADER_STYLE_INDEX } from '../../gradient/interactive/styles';
-import { DEFAULT_INTERACTIVE_SETTINGS, DEFAULT_SHADER_GEOMETRY, normalizeInteractiveSettings, type InteractiveLayerState, type InteractiveRendererStatus, type InteractiveSettings, type InteractiveUpdate, type ShaderGeometry, type ShaderLayerColorBlend, type ShaderMeshPoint, type ShaderStop } from '../types';
+import { DEFAULT_INTERACTIVE_SETTINGS, DEFAULT_SHADER_GEOMETRY, normalizeInteractiveSettings, type InteractiveLayerState, type InteractiveRendererStatus, type InteractiveSource, type InteractiveSettings, type InteractiveUpdate, type ShaderGeometry, type ShaderLayerColorBlend, type ShaderMeshPoint, type ShaderStop } from '../types';
 import { bakePaletteLut } from '../../gradient/interactive/paletteLut';
 import { UNIFORM_NAMES } from '../uniforms';
 import { assembleProceduralShader } from '../../procedural/glsl';
@@ -129,6 +129,8 @@ export interface InteractiveRendererOptions {
   layerMix?: InteractiveUpdate['layerMix'];
   /** the layer's procedural engine; null / disabled = the manual gradient only */
   procedural?: ProceduralConfig | null;
+  /** the picture the shader reads instead of the palette (the grid mesh) */
+  source?: InteractiveSource | null;
   onStatusChange?: (status: InteractiveRendererStatus, message?: string) => void;
   /** injected for tests; the app always uses the one shared renderer */
   renderer?: SharedRenderer;
@@ -183,6 +185,13 @@ export class InteractiveRenderer implements RenderClient {
   /** distance fields of custom shapes (unit 3); only exists while a rule uses a custom shape */
   private shapeAtlas: WebGLTexture | null = null;
   private shapeKey = '';
+  /** the picture the shader reads (unit 4); only exists while the layer is a grid mesh with its shader on */
+  private source: InteractiveSource | null = null;
+  private sourceTexture: WebGLTexture | null = null;
+  private sourceAnimationMaskTexture: WebGLTexture | null = null;
+  /** the version of the picture that is on the GPU (-1 = nothing uploaded) */
+  private sourceUploaded = -1;
+  private sourceAnimationMaskUploaded = -1;
   private readonly paletteColors = new Float32Array(MAX_STOPS * 4);
   private readonly paletteAlphas = new Float32Array(MAX_STOPS);
   private readonly meshPointData = new Float32Array(MAX_MESH_POINTS * 4);
@@ -255,6 +264,7 @@ export class InteractiveRenderer implements RenderClient {
     this.refreshPaletteData();
     this.procedural = options.procedural && isProceduralActive(options.procedural) ? options.procedural : null;
     this.syncProceduralState();
+    this.source = options.source ?? null;
     this.refreshInteractionColors();
     this.refreshRigFlags();
     this.onStatusChange = options.onStatusChange;
@@ -360,9 +370,26 @@ export class InteractiveRenderer implements RenderClient {
         this.ensureBuild();
       }
     }
+    if (update.source !== undefined) this.setSource(update.source);
     if (needsResize) this.resize();
     this.proceduralDirty = true;
     this.schedule();
+  }
+
+  /** Points the shader at a picture (the grid mesh) or back at its palette (null). The upload happens on the next frame. */
+  private setSource(source: InteractiveSource | null) {
+    const previous = this.source;
+    this.source = source;
+    if (!source) {
+      if (previous) { this.freeSourceTexture(); this.staticDirty = true; }
+      return;
+    }
+    if (!previous || previous.canvas !== source.canvas || previous.rect.some((value, index) => value !== source.rect[index])) this.staticDirty = true;
+    if (!previous || previous.canvas !== source.canvas || previous.version !== source.version
+      || previous.animationMask !== source.animationMask) {
+      this.sourceUploaded = -1;
+      this.sourceAnimationMaskUploaded = -1;
+    }
   }
 
   setPaused(paused: boolean) {
@@ -398,6 +425,7 @@ export class InteractiveRenderer implements RenderClient {
     this.hub.resources.releaseLut(this.layerMixHandle);
     this.freeRuleTexture();
     this.freeShapeTexture();
+    this.freeSourceTexture();
     this.entry = null;
     this.paletteHandle = null;
     this.layerMixHandle = null;
@@ -442,6 +470,8 @@ export class InteractiveRenderer implements RenderClient {
     this.layerMixHandle = null;
     this.ruleTextureAtlas = null;
     this.shapeAtlas = null;
+    this.sourceTexture = null;
+    this.sourceUploaded = -1;
     this.ruleTextureKey = '';
     this.shapeKey = '';
     this.builtKey = '';
@@ -498,6 +528,66 @@ export class InteractiveRenderer implements RenderClient {
   private freeShapeTexture() {
     if (this.shapeAtlas) this.hub.gpu.gl?.deleteTexture(this.shapeAtlas);
     this.shapeAtlas = null;
+  }
+
+  private freeSourceTexture() {
+    if (this.sourceTexture) this.hub.gpu.gl?.deleteTexture(this.sourceTexture);
+    if (this.sourceAnimationMaskTexture) this.hub.gpu.gl?.deleteTexture(this.sourceAnimationMaskTexture);
+    this.sourceTexture = null;
+    this.sourceAnimationMaskTexture = null;
+    this.sourceUploaded = -1;
+    this.sourceAnimationMaskUploaded = -1;
+  }
+
+  /** Copies the grid-mesh picture into this layer's source texture when it was repainted. Returns true while a valid picture is on the GPU. */
+  private uploadSource(gl: GL): boolean {
+    const source = this.source;
+    if (!source) return false;
+    const { canvas } = source;
+    if (!canvas.width || !canvas.height) return false;
+    if (this.sourceUploaded === source.version && this.sourceTexture) return true;
+    if (!this.sourceTexture) this.sourceTexture = gl.createTexture();
+    if (!this.sourceTexture) return false;
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, this.sourceTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    // canvas row 0 is the top; the shader's v runs upwards, so the picture is flipped on upload (and the flag put back for the other textures)
+    gl.pixelStorei?.(gl.UNPACK_FLIP_Y_WEBGL, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    gl.pixelStorei?.(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    if (gl.getError() !== gl.NO_ERROR) {
+      this.sourceUploaded = -1;
+      return false;
+    }
+    this.sourceUploaded = source.version;
+    return true;
+  }
+
+  /** Uploads the per-node shader motion mask alongside the source mesh. */
+  private uploadSourceAnimationMask(gl: GL): boolean {
+    const source = this.source, mask = source?.animationMask;
+    if (!source || !mask || !mask.width || !mask.height) return false;
+    if (this.sourceAnimationMaskUploaded === source.version && this.sourceAnimationMaskTexture) return true;
+    if (!this.sourceAnimationMaskTexture) this.sourceAnimationMaskTexture = gl.createTexture();
+    if (!this.sourceAnimationMaskTexture) return false;
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, this.sourceAnimationMaskTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.pixelStorei?.(gl.UNPACK_FLIP_Y_WEBGL, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, mask);
+    gl.pixelStorei?.(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    if (gl.getError() !== gl.NO_ERROR) {
+      this.sourceAnimationMaskUploaded = -1;
+      return false;
+    }
+    this.sourceAnimationMaskUploaded = source.version;
+    return true;
   }
 
   /** Builds the CSS texture atlas of the rules. The texture exists only while a rule uses one, and edits are applied once
@@ -897,6 +987,19 @@ export class InteractiveRenderer implements RenderClient {
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, this.shapeAtlas);
     gl.uniform1i(loc.uRuleShapeAtlas ?? null, 3);
+    // grid-mesh source: the picture is re-uploaded only when the net canvas repainted; the shader falls back to its palette while there is none
+    const sourceReady = this.uploadSource(gl);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, sourceReady ? this.sourceTexture : null);
+    gl.uniform1i(loc.uSourceTex ?? null, 4);
+    set1f('uSourceEnabled', sourceReady ? 1 : 0);
+    const rect = this.source?.rect ?? [0, 0, 1, 1];
+    gl.uniform4f(loc.uSourceRect ?? null, rect[0], rect[1], rect[2], rect[3]);
+    const animationMaskReady = sourceReady && this.uploadSourceAnimationMask(gl);
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, animationMaskReady ? this.sourceAnimationMaskTexture : null);
+    gl.uniform1i(loc.uAnimationMaskTex ?? null, 5);
+    set1f('uAnimationMaskEnabled', animationMaskReady ? 1 : 0);
 
     const rippleCount = this.refreshRippleData();
     set1f('uRippleCount', rippleCount);

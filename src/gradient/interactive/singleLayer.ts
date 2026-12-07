@@ -1,6 +1,8 @@
 import { sortedStops, type GradientLayer, type GradientProject } from '../engine/model';
 import { normalizeProcedural, PROC_MAX_POINTS, type ProceduralConfig } from '../../procedural/types';
 import { gradientLayerToShader } from './adapter';
+import { usesNet } from '../net/bridge';
+import { netPaletteStops } from '../net/shaderBridge';
 
 /* "Use as single layer"
  *
@@ -71,6 +73,10 @@ function mean(samples: Sample[]): string | null {
  *  is visible. Returns null for a layer that paints nothing (every stop fully transparent). */
 export function layerRepresentativeColor(layer: GradientLayer): string | null {
   if (layer.solidColor !== undefined && HEX.test(layer.solidColor)) return layer.solidColor.toLowerCase();
+  if (usesNet(layer)) {
+    const stops = netPaletteStops(layer.net!);
+    return mean(stops.map(stop => ({ rgb: parse(stop.color), weight: Math.max(0, stop.alpha ?? 1) })));
+  }
   if (layer.type === 'mesh' && layer.mesh.points.length) {
     return mean(layer.mesh.points.map(point => ({ rgb: parse(point.color), weight: Math.max(0, point.alpha) * Math.max(1, point.size) })));
   }

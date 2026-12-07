@@ -8,6 +8,7 @@ import { ColorInput, Empty } from '../ui';
 import EffectsPanel from '../EffectsPanel';
 import TexturePanel from '../TexturePanel';
 import AnimationPanel from '../AnimationPanel';
+import InteractivePanel from '../InteractivePanel';
 import { Btn, Num, Row, useNetPanel, type NetPanelCtx } from './netHooks';
 import { NET_TABS, type NetTab } from './netUi';
 import NetColorPanel from './NetColorPanel';
@@ -29,7 +30,7 @@ export function NetTabBar({ cls, onPick, extra, dim = false }: { cls: string; on
   </div>;
 }
 
-const NEEDS_MESH: NetTab[] = ['mesh', 'node', 'color', 'regions', 'deform', 'fx'];
+const NEEDS_MESH: NetTab[] = ['mesh', 'node', 'color', 'regions', 'deform', 'fx', 'shader'];
 
 export function NetBody() {
   const p = useNetPanel();
@@ -50,7 +51,17 @@ export function NetBody() {
     {net && st.tab === 'regions' && <NetRegionPanel />}
     {net && st.tab === 'deform' && <NetDeformPanel />}
     {net && st.tab === 'fx' && <FxTab layerId={p.layerId!} />}
+    {net && st.tab === 'shader' && <ShaderTab layerId={p.layerId} />}
   </div>;
+}
+
+/** The studio's whole Shader panel, working on the grid-mesh layer being edited: the shader reads the generated mesh as its colour source, so
+ *  every style, motion, pointer reaction, procedural effect, finish and export setting acts on the mesh. */
+function ShaderTab({ layerId }: { layerId: string | null }) {
+  return <>
+    <p className="hint" data-testid="ns-shader-hint">The shader works on your grid mesh: outer nodes stay still by default, while interior nodes animate. Change node participation in the Node tab. Pick a style and motion below, and use <b>CSS / shader mix</b> to blend between the plain mesh (0) and the full shader (1).</p>
+    <InteractivePanel layerId={layerId} />
+  </>;
 }
 
 function FxTab({ layerId }: { layerId: string }) {

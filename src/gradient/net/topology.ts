@@ -129,7 +129,7 @@ export function insertRow(net: NetMesh, f: Frame, index: number, t = 0.5): NetMe
     for (let c = 0; c < nc; c++) {
       const node = created[c];
       if (!collinear(node.h.l, node.h.r)) node.mode = 'independent';
-      constrainNode(node, f);
+      constrainNode(node, f, undefined, 0);
     }
   } else for (const node of created) node.mode = 'auto';
   // register the new row

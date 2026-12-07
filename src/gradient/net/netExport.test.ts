@@ -41,7 +41,7 @@ test('the canvas carries exactly the mesh the studio renders', () => {
   assert.deepEqual([config.w, config.h], [1200, 800]);
   const a = renderNetPixels(config.net, 80, 54, { quality: 'full' }).data, b = renderNetPixels(layer.net!, 80, 54, { quality: 'full' }).data;
   assert.equal(Buffer.compare(Buffer.from(a), Buffer.from(b)), 0);
-  assert.equal(netConfigJson(layer, { w: 1200, h: 800 }), JSON.stringify(netExportConfig(layer.net!, { w: 1200, h: 800 })));
+  assert.equal(netConfigJson(layer, { w: 1200, h: 800 }), JSON.stringify(netExportConfig(layer.net!, { w: 1200, h: 800 }, layer.anim)));   // the layer animation (per-node colour tracks) travels with the mesh
 });
 
 test('node effects and animated deformations travel in the exported mesh', () => {

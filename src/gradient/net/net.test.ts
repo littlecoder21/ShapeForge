@@ -218,20 +218,21 @@ test('dragging a handle: aligned keeps the opposite direction, symmetric keeps i
 });
 
 test('handles dragged over a node stop at a visible minimum distance', () => {
+  const HANDLE_STORE_PX = 0.02;   // handles are stored in 0.001% steps, which is up to a couple of hundredths of a pixel on a 600 px frame
   const key = (n: NetMesh) => nodeKey(n.rows[1], n.cols[1]);
   const net = createNet({ rows: 3, cols: 3 }), g = resolveGrid(net, F), p = g.P[1 * 3 + 1];
   const right = dragHandle(net, F, key(net), 'r', { x: p.x + 1, y: p.y });
   const gv = resolveGrid(right, F).HV.r[4];
-  assert.ok(Math.hypot(gv.x, gv.y) >= MIN_HANDLE_PX - 1e-6);
+  assert.ok(Math.hypot(gv.x, gv.y) >= MIN_HANDLE_PX - HANDLE_STORE_PX);
   const over = dragHandle(net, F, key(net), 'r', p);
   const origin = resolveGrid(over, F).HV.r[4];
-  assert.ok(Math.hypot(origin.x, origin.y) >= MIN_HANDLE_PX - 1e-6);
+  assert.ok(Math.hypot(origin.x, origin.y) >= MIN_HANDLE_PX - HANDLE_STORE_PX);
 
-  const retraced = retractHandles(net, [key(net)]);
+  const retraced = retractHandles(net, F, [key(net)]);
   for (const d of ['t', 'r', 'b', 'l'] as const) {
     const hv = retraced.nodes[key(net)].h[d];
     const px = pctToPx(hv, F);
-    assert.ok(Math.hypot(px.x, px.y) >= MIN_HANDLE_PX - 1e-6);
+    assert.ok(Math.hypot(px.x, px.y) >= MIN_HANDLE_PX - HANDLE_STORE_PX);
   }
 });
 

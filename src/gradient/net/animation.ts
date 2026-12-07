@@ -1,9 +1,15 @@
 import type { AnimTrack, LayerAnimation } from '../engine/model';
 import { cloneNet } from './normalize';
-import type { NetMesh } from './types';
+import { nodeKey, type NetMesh } from './types';
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const netProps = new Set(['netNodeX', 'netNodeY', 'netSoftness', 'netSpread', 'netDominance', 'netStretch', 'netBoundary']);
+
+/** Old projects default to interior-only shader motion; an explicit node setting always wins. */
+export function shaderMotionEnabled(net: NetMesh, row: number, col: number): boolean {
+  const node = net.nodes[nodeKey(net.rows[row], net.cols[col])];
+  return node.shaderMotion ?? (row > 0 && row < net.rows.length - 1 && col > 0 && col < net.cols.length - 1);
+}
 
 export const hasNetAnimation = (animation: LayerAnimation | undefined): boolean =>
   !!animation?.enabled && animation.tracks.some(track => netProps.has(track.prop));
@@ -12,9 +18,14 @@ function phase(time: number, duration: number, track: AnimTrack, animation: Laye
   const seconds = Math.max(0.001, track.duration ?? duration);
   let p = time / seconds;
   const direction = track.direction ?? animation.direction;
-  if (direction === 'reverse' || direction === 'alternate-reverse') p = -p;
-  p = p - Math.floor(p);
-  if (direction === 'alternate' || direction === 'alternate-reverse') p = p <= 0.5 ? p * 2 : (1 - p) * 2;
+  // same meaning as CSS animation-direction: one trip from → to takes `duration`; "alternate" then runs the next trip back
+  if (direction === 'alternate' || direction === 'alternate-reverse') {
+    const trip = ((p % 2) + 2) % 2;
+    p = trip <= 1 ? trip : 2 - trip;
+  } else {
+    p = p - Math.floor(p);
+  }
+  if (direction === 'reverse' || direction === 'alternate-reverse') p = 1 - p;
   if (animation.easing.includes('ease-in-out')) p = p * p * (3 - 2 * p);
   else if (animation.easing.includes('ease-in')) p = p * p;
   else if (animation.easing.includes('ease-out')) p = 1 - (1 - p) * (1 - p);

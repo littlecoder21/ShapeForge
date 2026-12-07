@@ -15,4 +15,5 @@ export const UNIFORM_NAMES = [
   'uLayerMixEnabled', 'uLayerMixMode', 'uLayerMixStrength', 'uLayerMixSpeed', 'uLayerMixLut',
   'uRuleB[0]', 'uRuleC[0]', 'uRuleD[0]', 'uRuleE[0]', 'uRuleF[0]', 'uRuleG[0]', 'uRuleH[0]', 'uRuleI[0]', 'uRuleJ[0]', 'uRuleK[0]',
   'uRuleTextureAtlas', 'uRuleShapeAtlas', 'uTrail[0]', 'uTouch2',
+  'uSourceTex', 'uSourceEnabled', 'uSourceRect', 'uAnimationMaskTex', 'uAnimationMaskEnabled',
 ] as const;

@@ -548,5 +548,5 @@ export function assembleFragmentShader(template: string, rig: Pick<InteractionRi
   const warpDepth = options.warpDepth === 1 ? 1 : 2;
   const defines = `#define RG_OCTAVES ${octaves}\n#define RG_WARP_DEPTH ${warpDepth}`;
   const functions = generateRigGlsl(rig).functions;
-  return template.replace(RIG_DEFINES_MARKER, defines).replace(RIG_FUNCTIONS_MARKER, functions);
+  return template.replace(RIG_DEFINES_MARKER, defines).replace(RIG_FUNCTIONS_MARKER, functions.replace(/\buClock\b/g, 'sfMotionClock'));
 }
