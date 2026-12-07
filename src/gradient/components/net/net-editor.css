@@ -508,7 +508,47 @@
 /* ── right-hand panels ── */
 .ns-panel {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     align-content: start;
+    min-width: 0;
+}
+
+.ns-panel > *,
+.ns-panel .sec-body,
+.ns-panel .gs-fx,
+.ns-panel .gs-fxcard {
+    min-width: 0;
+}
+
+.ns-panel .sec-body {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.ns-panel .gs-fxcard {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.ns-panel[data-tab="animation"] .gs-chips,
+.ns-panel[data-tab="fx"] .gs-chips,
+.ns-panel[data-tab="deform"] .gs-chips {
+    flex-wrap: wrap;
+    overflow: visible;
+}
+
+.ns-panel[data-tab="animation"] .gs-chips > .chip,
+.ns-panel[data-tab="fx"] .gs-chips > .chip,
+.ns-panel[data-tab="deform"] .gs-chips > .chip {
+    flex: 0 1 auto;
+    min-width: 0;
+    white-space: normal;
+}
+
+.ns-panel[data-tab="animation"] .ns-row {
+    flex-wrap: wrap;
+}
+
+.ns-panel[data-tab="animation"] .ns-row > .vc {
+    flex: 1 1 100%;
 }
 
 .ns-row {

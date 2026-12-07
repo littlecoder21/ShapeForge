@@ -138,6 +138,7 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
     }
     // per-cell corner weights of every region we need (adjust + deform masks)
     const cornerW = (rt: RegionRuntime, field: Float32Array) => { void rt; return [field[i * nc + j], field[i * nc + j + 1], field[(i + 1) * nc + j], field[(i + 1) * nc + j + 1]]; };
+    const sourceXY = deforms.some(({ c }) => c.d.composition && c.d.composition !== 'sequential') ? new Float64Array(xy) : null;
     if (deforms.length) {
       for (const { c, mask } of deforms) {
         const cw = mask ? cornerW(mask, mask.fraction) : null;
@@ -146,10 +147,21 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
           const v = k / nvi, fv0 = h00(v), fv1 = h01(v);
           for (let q = 0; q <= nuj; q++) {
             const o = (k * cstride + q) * 2, x = xy[o], y = xy[o + 1];
-            displace(c, x, y, time, out2);
+            // Edge / outer nodes are fixed by default. Deformations operate on
+            // tessellated interior points, never by moving the mesh boundary.
+            if (k === 0 || k === nvi || q === 0 || q === nuj) continue;
+            const mode = c.d.composition ?? 'sequential';
+            const inputX = mode === 'sequential' ? x : sourceXY?.[o] ?? x;
+            const inputY = mode === 'sequential' ? y : sourceXY?.[o + 1] ?? y;
+            displace(c, inputX, inputY, time, out2);
             let wgt = 1;
             if (cw) { const u = q / nuj, fu0 = h00(u), fu1 = h01(u); wgt = fu0 * fv0 * cw[0] + fu1 * fv0 * cw[1] + fu0 * fv1 * cw[2] + fu1 * fv1 * cw[3]; }
-            const nx = x + (out2[0] - x) * wgt, ny = y + (out2[1] - y) * wgt;
+            const nx = mode === 'additive' ? x + (out2[0] - inputX) * wgt
+              : mode === 'replace' ? inputX + (out2[0] - inputX) * wgt
+                : x + (out2[0] - x) * wgt;
+            const ny = mode === 'additive' ? y + (out2[1] - inputY) * wgt
+              : mode === 'replace' ? inputY + (out2[1] - inputY) * wgt
+                : y + (out2[1] - y) * wgt;
             if (Number.isFinite(nx) && Number.isFinite(ny)) { xy[o] = nx; xy[o + 1] = ny; } else stats.bad++;
           }
         }

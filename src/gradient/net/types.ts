@@ -117,10 +117,19 @@ export interface NetRegion {
   locked?: boolean;
 }
 
-export const DEFORM_KINDS = ['wave', 'ripple', 'twist', 'swirl', 'bulge', 'pinch', 'spherize', 'displace', 'turbulence', 'flow', 'radial', 'directional'] as const;
+export const DEFORM_KINDS = [
+  'wave', 'multiWave', 'ripple', 'twist', 'swirl', 'bulge', 'pinch', 'spherize', 'fisheye', 'perspective',
+  'shear', 'taper', 'elastic', 'melt', 'fractalWarp', 'displace', 'turbulence', 'flow', 'radial', 'directional',
+  'shockwave', 'spiral', 'vortex', 'pulse', 'breathe', 'ribbon', 'sineFold', 'waveGrid', 'interference', 'orbit',
+  'pendulum', 'squashStretch', 'sway', 'tunnel', 'magnetic', 'gravityWell', 'liquid', 'advect', 'pinwheel', 'accordion',
+] as const;
 export type DeformKind = (typeof DEFORM_KINDS)[number];
+export const DEFORM_COMPOSITIONS = ['sequential', 'additive', 'replace'] as const;
+export type DeformComposition = (typeof DEFORM_COMPOSITIONS)[number];
 export interface NetDeform {
-  id: string; kind: DeformKind; enabled: boolean;
+  id: string; kind: DeformKind; enabled: boolean; name?: string;
+  /** Sequential evaluates at the prior layer output; additive sums a source-space offset; replace restarts from the source mesh. */
+  composition?: DeformComposition;
   /** amount, 0…1 (relative to the canvas width) */
   strength: number;
   /** size of the pattern (noise / wave length), 0.1…8 */
@@ -137,6 +146,8 @@ export interface NetDeform {
   /** animation speed (cycles per second); 0 = static */
   speed: number;
   phase: number; seed: number;
+  /** Fractal detail controls used by fractal deformation styles. */
+  octaves?: number; roughness?: number;
   /** region id: only deform that region (feathered by the region's feather). null = whole mesh */
   mask: string | null;
   /** global influence 0…1 */

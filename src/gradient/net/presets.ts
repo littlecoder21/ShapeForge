@@ -1,7 +1,7 @@
 import { fbm, rng } from '../engine/fieldNoise';
 import { clamp, r3 } from './geometry';
 import { autoVector, pxToPct, resolveGrid } from './grid';
-import { cloneNet, nextId } from './normalize';
+import { cloneNet, nextId, normalizeDeform } from './normalize';
 import { oklchHex, hexOklch, rampAt, randomPalette, type Mood } from './palette';
 import { createNet } from './topology';
 import { nodeKey, type DeformKind, type Frame, type HandleDir, type NetColor, type NetDeform, type NetMesh, type NetSurface } from './types';
@@ -135,10 +135,11 @@ export function buildNetPreset(spec: NetPresetSpec, seed = 1): NetMesh {
   net.surface = { ...net.surface, ...spec.surface };
   if (spec.base) net.base = spec.base;
   for (const d of spec.deform ?? []) {
-    net.deform.push({
+    const deform = normalizeDeform({
       id: nextId(net, 'd'), enabled: true, strength: 0.1, scale: 1, frequency: 3, direction: 0, cx: 50, cy: 50, radius: 0, falloff: 0.6,
       speed: 0, phase: 0, seed: 1, mask: null, influence: 1, ...d,
-    });
+    }, net, new Set());
+    if (deform) net.deform.push(deform);
   }
   return net;
 }

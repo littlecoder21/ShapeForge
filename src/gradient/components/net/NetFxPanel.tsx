@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState, type MouseEvent } from 'react';
 import { Section } from '../../../shared/controls';
 import { clearNodeFx, colorGroups, fxAmount, hasNodeFx, setNodeFx, similarNodes } from '../../net/fx';
 import { normalizeNetFx } from '../../net/normalize';
@@ -24,6 +24,7 @@ function withLook(net: NetMesh, patch: Partial<NetFx>): NetMesh {
 
 export default function NetFxPanel() {
   const { net, st, edit, ui, announce } = useNetPanel();
+  const [multiSelect, setMultiSelect] = useState(false);
   const groups = useMemo(() => (net ? colorGroups(net) : []), [net]);
   if (!net) return null;
   const keys = [...st.nodes].filter(k => net.nodes[k] && !net.nodes[k].locked);
@@ -32,7 +33,20 @@ export default function NetFxPanel() {
   const anyFx = hasNodeFx(net);
   const hasFx = (k: string) => !!net.nodes[k]?.fx;
 
-  const pickGroup = (groupKeys: string[], add: boolean) => ui.selectNodes(add ? [...new Set([...picked, ...groupKeys])] : groupKeys);
+  const selectKeys = (targetKeys: string[], mode: 'replace' | 'add' | 'toggle') => {
+    const targets = [...new Set(targetKeys)].filter(k => !!net.nodes[k]);
+    if (mode === 'replace') { ui.selectNodes(targets); return; }
+    if (!targets.length) return;
+    const next = new Set(picked);
+    if (mode === 'toggle' && targets.every(k => next.has(k))) targets.forEach(k => next.delete(k));
+    else targets.forEach(k => next.add(k));
+    ui.selectNodes(next);
+  };
+  const pickGroup = (groupKeys: string[], event: MouseEvent<HTMLButtonElement>) => {
+    const mode = event.shiftKey ? 'add' : event.ctrlKey || event.metaKey || multiSelect ? 'toggle' : 'replace';
+    selectKeys(groupKeys, mode);
+  };
+  const selectMatches = (targetKeys: string[]) => selectKeys(targetKeys, multiSelect ? 'add' : 'replace');
 
   return <>
     <Section title="Colour effects" hint="grain · soften · glow follow the colours">
@@ -40,21 +54,27 @@ export default function NetFxPanel() {
 
       <div className="ns-fx-palette" role="group" aria-label="Colours in this mesh" data-testid="ns-fx-palette" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, margin: '4px 0 8px' }}>
         {groups.map(g => {
-          const all = g.keys.every(k => picked.has(k)), some = g.keys.some(k => hasFx(k));
-          return <button key={g.color + g.keys[0]} type="button" aria-pressed={all} data-testid="ns-fx-swatch"
-            title={`${g.color.toUpperCase()} · ${g.keys.length} node${g.keys.length > 1 ? 's' : ''}${some ? ' · has effects' : ''} (Shift adds to the selection)`}
-            onClick={e => pickGroup(g.keys, e.shiftKey)}
-            style={{ position: 'relative', width: 28, height: 28, padding: 0, borderRadius: 9, border: 0, cursor: 'pointer', background: g.color,
-              boxShadow: all ? '0 0 0 2px hsl(var(--background)), 0 0 0 4px hsl(var(--accent))' : 'inset 0 0 0 1px rgba(255,255,255,.28)' }}>
+          const selectedCount = g.keys.filter(k => picked.has(k)).length;
+          const all = selectedCount === g.keys.length, someSelected = selectedCount > 0;
+          const some = g.keys.some(k => hasFx(k));
+          return <button key={g.color + g.keys[0]} type="button" aria-pressed={all ? true : someSelected ? 'mixed' : false} data-testid="ns-fx-swatch"
+            title={`${g.color.toUpperCase()} · ${g.keys.length} node${g.keys.length > 1 ? 's' : ''}${some ? ' · has effects' : ''}${selectedCount ? ` · ${selectedCount} selected` : ''} (Shift adds; Ctrl/Cmd toggles; Multi-select works on touch)`}
+            onClick={e => pickGroup(g.keys, e)}
+            style={{ position: 'relative', width: 44, height: 44, padding: 0, borderRadius: 12, border: 0, cursor: 'pointer', background: g.color,
+              boxShadow: all ? '0 0 0 2px hsl(var(--background)), 0 0 0 4px hsl(var(--accent))' : someSelected ? '0 0 0 3px hsl(var(--accent))' : 'inset 0 0 0 1px rgba(255,255,255,.28)' }}>
             {some && <span aria-hidden style={{ position: 'absolute', right: -2, top: -2, width: 9, height: 9, borderRadius: '50%', background: '#fff', boxShadow: '0 0 0 1.5px rgba(0,0,0,.55)' }} />}
           </button>;
         })}
       </div>
 
       <Row>
-        <Btn onClick={() => { const k = st.primary ?? keys[0]; if (k) ui.selectNodes(similarNodes(net, k)); else announce('Select a node first'); }} title="Select every node whose colour is close to the selected one" testId="ns-fx-similar">Select similar colours</Btn>
-        <Btn onClick={() => ui.selectNodes(Object.keys(net.nodes).filter(k => hasFx(k)))} disabled={!anyFx} title="Select every node that has an effect">Nodes with effects</Btn>
+        <button type="button" className={`btn${multiSelect ? ' on' : ''}`} aria-pressed={multiSelect} onClick={() => setMultiSelect(v => !v)} title="When on, colour swatches toggle into or out of the selection; selection shortcuts add their matches" data-testid="ns-fx-multi-select">
+          {multiSelect ? 'Multi-select on' : 'Multi-select'}
+        </button>
+        <Btn onClick={() => { const k = st.primary ?? keys[0]; if (k) selectMatches(similarNodes(net, k)); else announce('Select a node first'); }} title="Select every node whose colour is close to the selected one; adds matches in Multi-select mode" testId="ns-fx-similar">Select similar colours</Btn>
+        <Btn onClick={() => selectMatches(Object.keys(net.nodes).filter(k => hasFx(k)))} disabled={!anyFx} title="Select every node that has an effect; adds matches in Multi-select mode">Nodes with effects</Btn>
       </Row>
+      <p className="hint">On PC, Shift-click adds a colour and Ctrl/Cmd-click toggles it. On touch, turn on Multi-select, then tap colours to add or remove them. Selection shortcuts add their matches while Multi-select is on.</p>
 
       {keys.length === 0
         ? <p className="hint">Pick a colour above, or select nodes on the canvas, to set effects for them.</p>

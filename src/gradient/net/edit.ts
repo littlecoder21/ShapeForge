@@ -57,6 +57,31 @@ export function patchNodes(net: NetMesh, keys: Iterable<string>, patch: NodePatc
   return n;
 }
 
+/** Sets the lock state of every outer / edge node while leaving interior nodes unchanged. */
+export function setOuterNodesFixed(net: NetMesh, fixed: boolean): NetMesh {
+  const n = cloneNet(net);
+  const nr = n.rows.length, nc = n.cols.length;
+  for (let r = 0; r < nr; r++) for (let c = 0; c < nc; c++) {
+    if (r === 0 || r === nr - 1 || c === 0 || c === nc - 1) {
+      const node = n.nodes[nodeKey(n.rows[r], n.cols[c])];
+      if (!node) continue;
+      if (fixed) node.locked = true;
+      else node.locked = false;
+    }
+  }
+  return n;
+}
+
+export function outerNodesFixed(net: NetMesh): boolean {
+  const nr = net.rows.length, nc = net.cols.length;
+  for (let r = 0; r < nr; r++) for (let c = 0; c < nc; c++) {
+    if (r === 0 || r === nr - 1 || c === 0 || c === nc - 1) {
+      if (!net.nodes[nodeKey(net.rows[r], net.cols[c])]?.locked) return false;
+    }
+  }
+  return true;
+}
+
 export const ALIGN_MODES = ['left', 'centerX', 'right', 'top', 'centerY', 'bottom'] as const;
 export type AlignMode = (typeof ALIGN_MODES)[number];
 export function alignNodes(net: NetMesh, keys: string[], how: AlignMode): NetMesh {

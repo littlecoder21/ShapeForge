@@ -7,6 +7,7 @@ import { createNet } from './topology';
 import { patchNodes } from './edit';
 import { nodeKey } from './types';
 import { normalizeNet } from './normalize';
+import { outerNodesFixed, setOuterNodesFixed } from './edit';
 
 test('shader motion defaults to interior nodes and honours saved per-node overrides', () => {
   const net = createNet({ rows: 4, cols: 4 });
@@ -14,6 +15,7 @@ test('shader motion defaults to interior nodes and honours saved per-node overri
   assert.equal(shaderMotionEnabled(net, 0, 1), false);
   assert.equal(shaderMotionEnabled(net, 1, 1), true);
 
+  net.nodes[nodeKey(net.rows[0], net.cols[0])].locked = false;
   net.nodes[nodeKey(net.rows[0], net.cols[0])].shaderMotion = true;
   const updated = patchNodes(net, [nodeKey(net.rows[1], net.cols[1])], { shaderMotion: false });
   const loaded = normalizeNet(JSON.parse(JSON.stringify(updated)))!;
@@ -31,7 +33,25 @@ test('shader motion mask follows per-node settings across the rendered mesh', ()
   assert.ok(sample() > 240, 'the interior node is fully animated');
   net.nodes[centerKey].shaderMotion = false;
   assert.equal(sample(), 0, 'disabling the only interior node leaves the mesh static');
-  net.nodes[nodeKey(net.rows[0], net.cols[0])].shaderMotion = true;
+  const border = net.nodes[nodeKey(net.rows[0], net.cols[0])];
+  border.locked = false;
+  border.shaderMotion = true;
   const mask = rasterizeAnimationMask(buildScene(net, 96, 96, { quality: 'full', ss: 1, animationMask: true }));
   assert.ok(mask.data[(1 * mask.w + 1) * 4] > 200, 'a border node can be manually enabled');
+});
+
+test('outer nodes are fixed by default and can be explicitly unlocked', () => {
+  const net = createNet({ rows: 4, cols: 4 });
+  assert.equal(outerNodesFixed(net), true);
+  assert.ok(net.nodes[nodeKey(net.rows[0], net.cols[0])].locked);
+  assert.ok(net.nodes[nodeKey(net.rows[3], net.cols[3])].locked);
+  assert.equal(net.nodes[nodeKey(net.rows[1], net.cols[1])].locked, undefined);
+
+  const unlocked = setOuterNodesFixed(net, false);
+  assert.equal(outerNodesFixed(unlocked), false);
+  assert.equal(unlocked.nodes[nodeKey(unlocked.rows[0], unlocked.cols[0])].locked, false);
+  assert.ok(net.nodes[nodeKey(net.rows[0], net.cols[0])].locked, 'unlocking is non-destructive');
+
+  const loaded = normalizeNet(JSON.parse(JSON.stringify(unlocked)))!;
+  assert.equal(loaded.nodes[nodeKey(loaded.rows[0], loaded.cols[0])].locked, false);
 });

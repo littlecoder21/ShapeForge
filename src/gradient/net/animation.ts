@@ -8,6 +8,7 @@ const netProps = new Set(['netNodeX', 'netNodeY', 'netSoftness', 'netSpread', 'n
 /** Old projects default to interior-only shader motion; an explicit node setting always wins. */
 export function shaderMotionEnabled(net: NetMesh, row: number, col: number): boolean {
   const node = net.nodes[nodeKey(net.rows[row], net.cols[col])];
+  if (node.locked) return false;
   return node.shaderMotion ?? (row > 0 && row < net.rows.length - 1 && col > 0 && col < net.cols.length - 1);
 }
 
@@ -40,6 +41,9 @@ export function animateNet(net: NetMesh, time: number, animation: LayerAnimation
     if (!netProps.has(track.prop) || !track.stopId) continue;
     const node = n.nodes[track.stopId];
     if (!node) continue;
+    // Locked nodes are fixed for node-position tracks. Other node appearance
+    // properties (softness, spread, etc.) remain independently animatable.
+    if (node.locked && (track.prop === 'netNodeX' || track.prop === 'netNodeY')) continue;
     const k = phase(time, a.duration, track, a);
     const from = Number(track.from), to = Number(track.to);
     if (!Number.isFinite(from) || !Number.isFinite(to)) continue;

@@ -55,7 +55,9 @@ export default function AnimationPanel({ layerId }: { layerId: string }) {
   const addTrack = (prop: AnimProp) => {
     const stopId = prop === 'stopPos' || prop === 'stopColor' ? layer.stops[0]?.id
       : prop === 'meshX' || prop === 'meshY' ? layer.mesh.points[0]?.id
-      : prop.startsWith('net') ? (layer.net ? Object.keys(layer.net.nodes)[0] : undefined)
+      : prop.startsWith('net') ? (layer.net ? (prop === 'netNodeX' || prop === 'netNodeY'
+          ? Object.keys(layer.net.nodes).find(id => !layer.net?.nodes[id].locked) ?? Object.keys(layer.net.nodes)[0]
+          : Object.keys(layer.net.nodes)[0]) : undefined)
       : undefined;
     setAnim({ enabled: true, tracks: [...a.tracks.filter(t => !(t.prop === prop && t.stopId === stopId)), { id: uid('t'), prop, stopId, ...defaults(layer, prop, stopId) }] });
   };
@@ -123,7 +125,7 @@ export default function AnimationPanel({ layerId }: { layerId: string }) {
           <div className="gs-fxhead"><b>{def.label}</b>
             <button type="button" className="icon-btn" aria-label={`Remove ${def.label} track`} onClick={() => setAnim({ tracks: a.tracks.filter(x => x.id !== tr.id) })}><Trash2 /></button></div>
           {isPt && <select className="generate-select" value={tr.stopId} aria-label="Mesh point" onChange={e => setTrack(tr.id, { stopId: e.target.value, ...defaults(layer, tr.prop, e.target.value) })}>{layer.mesh.points.map((q, i) => <option key={q.id} value={q.id}>Point {i + 1} · {q.color}</option>)}</select>}
-          {isNetNode && layer.net && <select className="generate-select" value={tr.stopId} aria-label="Net node" onChange={e => setTrack(tr.id, { stopId: e.target.value, ...defaults(layer, tr.prop, e.target.value) })}>{Object.entries(layer.net.nodes).map(([id, q], i) => <option key={id} value={id}>Node {i + 1} · {q.color}</option>)}</select>}
+          {isNetNode && layer.net && <select className="generate-select" value={tr.stopId} aria-label="Net node" onChange={e => setTrack(tr.id, { stopId: e.target.value, ...defaults(layer, tr.prop, e.target.value) })}>{Object.entries(layer.net.nodes).filter(([id, q]) => (tr.prop !== 'netNodeX' && tr.prop !== 'netNodeY') || !q.locked).map(([id, q], i) => <option key={id} value={id}>Node {i + 1} · {q.color}</option>)}</select>}
           {isStop && <select className="generate-select" value={tr.stopId} aria-label="Stop" onChange={e => setTrack(tr.id, { stopId: e.target.value, ...defaults(layer, tr.prop, e.target.value) })}>{layer.stops.map((s, i) => <option key={s.id} value={s.id}>Stop {i + 1} · {s.color} · {s.pos}%</option>)}</select>}
           {tr.prop === 'stopColor' ? <>
             <div className="field-label">From</div><ColorInput color={String(tr.from)} alpha={1} showAlpha={false} onChange={c => setTrack(tr.id, { from: c }, `tr-${tr.id}f`)} label="From colour" />

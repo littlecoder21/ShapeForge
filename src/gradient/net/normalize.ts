@@ -2,8 +2,8 @@ import { FIELD_SPACES } from '../engine/colorScience';
 import { parseColor } from '../engine/color';
 import { clamp, r3 } from './geometry';
 import {
-  DEFAULT_NET_COLOR, DEFAULT_NET_FX, DEFAULT_SURFACE, DEFORM_KINDS, HANDLE_DIRS, HANDLE_MODES, HUE_PATHS, NET_FALLOFFS, NODE_FX_KEYS, cellKey, nodeKey,
-  type HandleDir, type NetCell, type NetColor, type NetDeform, type NetEdgeSettings, type NetEffect, type NetFx, type NetGrade, type NetMesh, type NetNode, type NetRegion, type NetSurface, type NodeFx, type Vec2,
+  DEFAULT_NET_COLOR, DEFAULT_NET_FX, DEFAULT_SURFACE, DEFORM_COMPOSITIONS, DEFORM_KINDS, HANDLE_DIRS, HANDLE_MODES, HUE_PATHS, NET_FALLOFFS, NODE_FX_KEYS, cellKey, nodeKey,
+  type DeformComposition, type HandleDir, type NetCell, type NetColor, type NetDeform, type NetEdgeSettings, type NetEffect, type NetFx, type NetGrade, type NetMesh, type NetNode, type NetRegion, type NetSurface, type NodeFx, type Vec2,
 } from './types';
 
 /* Validation / repair for net meshes loaded from a project file, a preset or the clipboard.
@@ -104,7 +104,7 @@ function normalizeNode(raw: unknown, fb: { x: number; y: number; color: string }
   if (r.stretch !== undefined) node.stretch = num(r.stretch, 0, 2, 1);
   const fx = normalizeNodeFx(r.fx);
   if (fx) node.fx = fx;
-  if (r.locked === true) node.locked = true;
+  if (typeof r.locked === 'boolean') node.locked = r.locked;
   if (r.hidden === true) node.hidden = true;
   if (typeof r.label === 'string' && r.label.trim()) node.label = r.label.trim().slice(0, 40);
   return node;
@@ -142,9 +142,12 @@ export function normalizeDeform(raw: unknown, net: NetMesh, regionIds: ReadonlyS
   if (typeof r.kind !== 'string' || !(DEFORM_KINDS as readonly string[]).includes(r.kind)) return null;
   return {
     id: typeof r.id === 'string' && r.id ? r.id : nextId(net, 'd'), kind, enabled: r.enabled !== false,
+    ...(typeof r.name === 'string' && r.name.trim() ? { name: r.name.trim().slice(0, 40) } : {}),
+    composition: typeof r.composition === 'string' && DEFORM_COMPOSITIONS.includes(r.composition as DeformComposition) ? r.composition as DeformComposition : 'sequential',
     strength: num(r.strength, 0, 1, 0.2), scale: num(r.scale, 0.1, 8, 1), frequency: num(r.frequency, 0.1, 40, 3), direction: num(r.direction, -360, 360, 0),
     cx: num(r.cx, -100, 200, 50), cy: num(r.cy, -100, 200, 50), radius: num(r.radius, 0, 300, 0), falloff: num(r.falloff, 0, 1, 0.6),
     speed: num(r.speed, -4, 4, 0), phase: num(r.phase, -1000, 1000, 0), seed: Math.round(num(r.seed, 0, 99999, 1)),
+    octaves: Math.round(num(r.octaves, 1, 8, 4)), roughness: num(r.roughness, 0.1, 0.9, 0.55),
     mask: typeof r.mask === 'string' && regionIds.has(r.mask) ? r.mask : null, influence: num(r.influence, 0, 1, 1),
   };
 }
@@ -182,6 +185,13 @@ export function normalizeNet(raw: unknown): NetMesh | null {
     }
     net.nodes[key] = defaultNode(r3((ci / (nc - 1)) * 100), r3((ri / (nr - 1)) * 100), color);
   }));
+  // New meshes lock their border nodes by default. Older projects did not store that
+  // intent, so keep backward compatibility by locking any border node whose
+  // explicit lock state is absent. An explicit false can still unlock it.
+  rows.forEach((rid, ri) => cols.forEach((cid, ci) => {
+    const node = net.nodes[nodeKey(rid, cid)];
+    if ((ri === 0 || ri === rows.length - 1 || ci === 0 || ci === cols.length - 1) && node.locked === undefined) node.locked = true;
+  }));
   bumpSeq(net, [...rows, ...cols]);
 
   const edges = obj(r.edges), validEdge = new Set<string>();
@@ -218,7 +228,7 @@ export function normalizeNet(raw: unknown): NetMesh | null {
   }
   const regionIds = new Set(net.regions.map(g => g.id));
   if (Array.isArray(r.deform)) {
-    for (const raw of r.deform.slice(0, 16)) {
+    for (const raw of r.deform.slice(0, 32)) {
       const d = normalizeDeform(raw, net, regionIds);
       if (!d) continue;
       if (net.deform.some(x => x.id === d.id)) d.id = nextId(net, 'd');

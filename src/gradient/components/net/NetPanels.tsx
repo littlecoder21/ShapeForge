@@ -5,6 +5,7 @@ import { NET_LIMITS } from '../../net/normalize';
 import { snapNodes } from '../../net/edit';
 import type { NetMesh } from '../../net/types';
 import { ColorInput, Empty } from '../ui';
+import { outerNodesFixed, setOuterNodesFixed } from '../../net/edit';
 import EffectsPanel from '../EffectsPanel';
 import TexturePanel from '../TexturePanel';
 import AnimationPanel from '../AnimationPanel';
@@ -30,7 +31,7 @@ export function NetTabBar({ cls, onPick, extra, dim = false }: { cls: string; on
   </div>;
 }
 
-const NEEDS_MESH: NetTab[] = ['mesh', 'node', 'color', 'regions', 'deform', 'fx', 'shader'];
+const NEEDS_MESH: NetTab[] = ['mesh', 'node', 'color', 'regions', 'deform', 'animation', 'fx', 'shader'];
 
 export function NetBody() {
   const p = useNetPanel();
@@ -50,6 +51,7 @@ export function NetBody() {
     {net && st.tab === 'color' && <NetColorPanel />}
     {net && st.tab === 'regions' && <NetRegionPanel />}
     {net && st.tab === 'deform' && <NetDeformPanel />}
+    {net && st.tab === 'animation' && <AnimationTab layerId={p.layerId!} net={net} />}
     {net && st.tab === 'fx' && <FxTab layerId={p.layerId!} />}
     {net && st.tab === 'shader' && <ShaderTab layerId={p.layerId} />}
   </div>;
@@ -69,7 +71,22 @@ function FxTab({ layerId }: { layerId: string }) {
     <NetFxPanel />
     <Section title="Effects" hint="whole layer — local effects live under Regions" open={false}><EffectsPanel layerId={layerId} /></Section>
     <Section title="Texture" open={false}><TexturePanel layerId={layerId} /></Section>
-    <Section title="Layer animation" open={false}><AnimationPanel layerId={layerId} /></Section>
+  </>;
+}
+
+function AnimationTab({ layerId, net }: { layerId: string; net: NetMesh }) {
+  const { edit } = useNetPanel();
+  return <>
+    <Section title="Boundary" hint={outerNodesFixed(net) ? 'fixed' : 'unlocked'}>
+      <Switch
+        label="Fix edge / outer nodes"
+        checked={outerNodesFixed(net)}
+        onChange={v => edit(n => setOuterNodesFixed(n, v))}
+        testId="ns-animation-fixed-outer"
+      />
+      <p className="hint">Keeps the outside edge stationary during animation and deformation. Turn this off to unlock border nodes.</p>
+    </Section>
+    <AnimationPanel layerId={layerId} />
   </>;
 }
 
