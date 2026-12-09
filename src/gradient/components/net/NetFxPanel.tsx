@@ -1,8 +1,8 @@
 import { useMemo, useState, type MouseEvent } from 'react';
 import { Section } from '../../../shared/controls';
-import { clearNodeFx, colorGroups, fxAmount, hasNodeFx, setNodeFx, similarNodes } from '../../net/fx';
+import { clearNodeFx, colorGroups, fxAmount, hasColourFx, hasNodeFx, setNodeFx, similarNodes } from '../../net/fx';
 import { normalizeNetFx } from '../../net/normalize';
-import { DEFAULT_NET_FX, NODE_FX_INFO, NODE_FX_KEYS, netFxOf, type NetFx, type NetMesh } from '../../net/types';
+import { DEFAULT_NET_FX, NODE_FX_INFO, netFxOf, panelFxKeys, type NetFx, type NetMesh } from '../../net/types';
 import { Btn, Num, Row, useNetPanel } from './netHooks';
 
 /* Colour effects: grain, soften and glow that sit on colours. Pick the colours (or the nodes) the effect belongs to and set how much;
@@ -28,10 +28,12 @@ export default function NetFxPanel() {
   const groups = useMemo(() => (net ? colorGroups(net) : []), [net]);
   if (!net) return null;
   const keys = [...st.nodes].filter(k => net.nodes[k] && !net.nodes[k].locked);
+  // the surface amount is a mask, not an edit of the node: fixed (locked) nodes carry it too
+  const surfaceKeys = [...st.nodes].filter(k => net.nodes[k]);
   const picked = new Set(st.nodes);
   const look = netFxOf(net);
   const anyFx = hasNodeFx(net);
-  const hasFx = (k: string) => !!net.nodes[k]?.fx;
+  const hasFx = (k: string) => hasColourFx(net.nodes[k]);
 
   const selectKeys = (targetKeys: string[], mode: 'replace' | 'add' | 'toggle') => {
     const targets = [...new Set(targetKeys)].filter(k => !!net.nodes[k]);
@@ -80,11 +82,12 @@ export default function NetFxPanel() {
         ? <p className="hint">Pick a colour above, or select nodes on the canvas, to set effects for them.</p>
         : <>
           <p className="hint" data-testid="ns-fx-count">{keys.length} node{keys.length > 1 ? 's' : ''} selected</p>
-          {NODE_FX_KEYS.map(k => {
-            const { value, mixed } = fxAmount(net, keys, k);
+          {panelFxKeys(net).map(k => {
+            const targets = k === 'relief' ? surfaceKeys : keys;
+            const { value, mixed } = fxAmount(net, targets, k);
             return <div key={k} title={NODE_FX_INFO[k].hint}>
               <Num label={mixed ? `${NODE_FX_INFO[k].label} (mixed)` : NODE_FX_INFO[k].label} value={Math.round(value * 100)} min={0} max={100} step={1} unit="%" def={0}
-                set={v => edit(n => setNodeFx(n, keys, { [k]: v / 100 }), `net-fx-${k}`)} testId={`ns-fx-${k}`} />
+                set={v => edit(n => setNodeFx(n, targets, { [k]: v / 100 }), `net-fx-${k}`)} testId={`ns-fx-${k}`} />
             </div>;
           })}
           <Row>

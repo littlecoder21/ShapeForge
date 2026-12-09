@@ -238,6 +238,11 @@ def('relief', 'Reeded panel', () => [RL({ form: 'ridges', profile: 'trapezoid', 
 def('relief', 'Pillow bumps', () => [RL({ form: 'bumps', count: 3, flat: 0.1 })]);
 def('relief', 'Hobnail', () => [RL({ form: 'bumps', count: 4, flat: 0.12, stagger: true })]);
 def('relief', 'Dimples', () => [RL({ form: 'bumps', count: 4, flat: 0.12, invert: true })]);
+// the sharp surfaces: knife-edge and razor creases, glass prisms and crisp studs (Crisp edges adds to their own crispness)
+def('relief', 'Blade ribs', () => [RL({ form: 'ridges', profile: 'blade', count: 5, soft: 0.2, sharp: 0.55 })]);
+def('relief', 'Razor pleats', () => [RL({ form: 'ridges', profile: 'pleat', count: 6, soft: 0, sharp: 0.75 })]);
+def('relief', 'Prism slabs', () => [RL({ form: 'ridges', profile: 'sawtooth', count: 2, flat: 0.1, soft: 0, sharp: 0.85 })]);
+def('relief', 'Crisp studs', () => [RL({ form: 'bumps', count: 4, flat: 0.08, stagger: true, sharp: 0.8 })]);
 
 /* ───────────── public API ───────────── */
 

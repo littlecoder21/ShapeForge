@@ -19,7 +19,9 @@ import { cellKey, type NetMesh } from './types';
 
 const F = { w: 600, h: 400 };
 /** a regular net in which every node has the colour `color(r, c)` */
-const plain = (rows: number, cols: number, color: (r: number, c: number) => string = () => '#7a8fa6'): NetMesh => createNet({ rows, cols, colors: (r, c) => color(r, c) });
+/** every node free: the outer nodes of a new mesh are fixed by default, and group edits skip fixed nodes */
+const free = (net: NetMesh): NetMesh => { for (const node of Object.values(net.nodes)) delete node.locked; return net; };
+const plain = (rows: number, cols: number, color: (r: number, c: number) => string = () => '#7a8fa6'): NetMesh => free(createNet({ rows, cols, colors: (r, c) => color(r, c) }));
 const allKeys = (net: NetMesh) => Object.keys(net.nodes);
 const pixels = (net: NetMesh, w = 120, h = 80) => renderNetPixels(net, w, h, { quality: 'full' }).data;
 const same = (a: Uint8ClampedArray, b: Uint8ClampedArray) => Buffer.compare(Buffer.from(a.buffer, a.byteOffset, a.byteLength), Buffer.from(b.buffer, b.byteOffset, b.byteLength)) === 0;
@@ -60,7 +62,8 @@ test('a mesh without node effects renders exactly as before: the look settings o
   for (const spec of NET_PRESETS) {
     const net = buildNetPreset(spec, 4);
     assert.equal(hasNodeFx(net), false, spec.id);
-    assert.equal(buildScene(net, 60, 40).stride, 5, `${spec.id}: no soften / glow means the lean vertex layout`);
+    // the surface amounts of a node-limited scene are not colour effects: they add one channel per vertex and nothing else
+    assert.equal(buildScene(net, 60, 40).stride, spec.reliefNodes ? 8 : 5, `${spec.id}: no soften / glow means the lean vertex layout`);
     const reach: NetMesh = { ...net, fx: { reach: 0.9, softenSize: 3, glowSize: 12 } };
     assert.ok(same(pixels(net, 60, 40), pixels(reach, 60, 40)), `${spec.id}: reach and the soften / glow sizes have nothing to act on`);
     const coarse: NetMesh = { ...net, fx: { grainSize: 4 } };
@@ -232,7 +235,7 @@ test('glow adds light around bright colours and leaves dark ones alone', () => {
 /* ───────── editing ───────── */
 
 test('a row inserted between nodes with effects inherits the effect amounts of the colour', () => {
-  const base = buildNetPreset(NET_PRESETS[0], 2), top = keyAt(base, 0, 1), under = keyAt(base, 1, 1);
+  const base = free(buildNetPreset(NET_PRESETS[0], 2)), top = keyAt(base, 0, 1), under = keyAt(base, 1, 1);
   const net = setNodeFx(base, [top, under], { grain: 0.8, glow: 0.2 });
   const added = insertRow(net, F, 0);
   assert.equal(added.rows.length, base.rows.length + 1);

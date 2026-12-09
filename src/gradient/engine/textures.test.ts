@@ -27,9 +27,9 @@ function assertValidSvg(svg: string, label: string) {
 }
 const numbers = (svg: string, tag: string, attr: string) => [...svg.matchAll(new RegExp(`<${tag}\\b[^>]*?\\s${attr}="([^"]+)"`, 'g'))].map(m => Number(m[1]));
 
-test('registry: 226 presets, unique stable ids, every legacy id still resolves to the same preset', () => {
-  assert.equal(TEXTURES.length, 226);
-  assert.equal(new Set(TEXTURES.map(t => t.id)).size, 226);
+test('registry: 230 presets, unique stable ids, every legacy id still resolves to the same preset', () => {
+  assert.equal(TEXTURES.length, 230);
+  assert.equal(new Set(TEXTURES.map(t => t.id)).size, 230);
   const perFamily: Record<string, number> = {};
   for (const t of TEXTURES) {
     perFamily[t.family] = (perFamily[t.family] ?? 0) + 1;
@@ -37,7 +37,7 @@ test('registry: 226 presets, unique stable ids, every legacy id still resolves t
     assert.equal(resolveTextureId(t.id), t.id);
     assert.equal(findTexture(t.legacyId)?.label, t.label);
   }
-  assert.deepEqual(perFamily, { grain: 30, dots: 26, lines: 21, crosshatch: 17, grid: 17, waves: 29, geometric: 17, woven: 41, paper: 10, material: 5, organic: 1, relief: 12 });
+  assert.deepEqual(perFamily, { grain: 30, dots: 26, lines: 21, crosshatch: 17, grid: 17, waves: 29, geometric: 17, woven: 41, paper: 10, material: 5, organic: 1, relief: 16 });
   // ids used by saved projects / the halftone builder keep their meaning
   const spot: Record<string, string> = { 'grain-1': 'Film grain', 'dots-1': 'Halftone', 'dots-6': 'Stipple', 'dots-10': 'Diamond dots', 'geometric-9': 'Chevron', 'woven-41': 'Grunge', 'paper-10': 'Torn Paper Edges', 'organic-1': 'Plasma Texture' };
   for (const [legacy, label] of Object.entries(spot)) assert.equal(findTexture(legacy)?.label, label, legacy);
@@ -221,7 +221,7 @@ test('every control changes the output of a preset that supports it', () => {
     falloff: 'dots-halftone', falloffTarget: 'dots-halftone', falloffStrength: 'dots-halftone', falloffCenterX: 'dots-halftone', falloffCenterY: 'dots-halftone', falloffRadius: 'dots-halftone', falloffAngle: 'dots-halftone',
     detailAmount: 'dots-halftone', detailScale: 'dots-halftone', detailDensity: 'dots-halftone',
     ridgeCount: 'relief-corrugated-sheet', reliefProfile: 'relief-trapezoid-roofing', reliefDepth: 'relief-corrugated-sheet', reliefOcclusion: 'relief-corrugated-sheet',
-    reliefLight: 'relief-corrugated-sheet', reliefGloss: 'relief-corrugated-sheet', reliefSoft: 'relief-trapezoid-roofing',
+    reliefLight: 'relief-corrugated-sheet', reliefGloss: 'relief-corrugated-sheet', reliefSoft: 'relief-trapezoid-roofing', reliefSharp: 'relief-trapezoid-roofing',
   };
   const context: Partial<Record<string, Partial<TextureData>>> = {
     dashGap: { dashLength: 6 }, symmetry: { shape: 'star' }, warpFrequency: { warpAmount: 60 }, warpX: { warpAmount: 60, warpY: 0 }, warpY: { warpAmount: 60, warpX: 0 }, warpOctaves: { warpAmount: 60 },
@@ -261,7 +261,8 @@ test('tileable slopes snap to directions that repeat on the tile', () => {
 /* ───────────── relief (lit height fields) ───────────── */
 
 const RELIEF_IDS = TEXTURES.filter(t => t.family === 'relief').map(t => t.id);
-const RIDGE_IDS = RELIEF_IDS.filter(id => !['relief-pillow-bumps', 'relief-hobnail', 'relief-dimples'].includes(id));
+const BUMP_IDS = ['relief-pillow-bumps', 'relief-hobnail', 'relief-dimples', 'relief-crisp-studs'];
+const RIDGE_IDS = RELIEF_IDS.filter(id => !BUMP_IDS.includes(id));
 
 test('relief ridges repeat exactly: whole ridges per tile, and the shading is continuous across the repeat', () => {
   for (const id of RIDGE_IDS) for (const ridgeCount of [0, 1, 3, 7, 12]) {
@@ -282,7 +283,7 @@ test('relief ridges repeat exactly: whole ridges per tile, and the shading is co
 });
 
 test('relief bumps are whole cells and the ones crossing a tile edge are drawn again on the opposite edge', () => {
-  for (const id of ['relief-pillow-bumps', 'relief-hobnail', 'relief-dimples']) {
+  for (const id of BUMP_IDS) {
     const svg = textureTileSvg(tex(id, { ridgeCount: 3 }));
     assertValidSvg(svg, id);
     const dots = [...svg.matchAll(/<circle cx="([\d.-]+)" cy="([\d.-]+)" r="([\d.]+)"/g)].map(m => ({ x: +m[1], y: +m[2], r: +m[3] }));

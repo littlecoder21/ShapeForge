@@ -147,19 +147,25 @@ export const GLOW_GAIN = 1.1;
 
 /* ───────── editing node effects ───────── */
 
-export const hasNodeFx = (net: NetMesh): boolean => Object.values(net.nodes).some(n => !!n.fx && Object.keys(n.fx).length > 0);
+/** True when the node carries a colour effect (grain, soften or glow). Its surface amount ("relief") is not one: it only says where the
+ *  Surface tab's layer shows, so it never counts here. */
+export const hasColourFx = (node: { fx?: NodeFx } | undefined): boolean => !!node?.fx && Object.keys(node.fx).some(k => k !== 'relief');
+/** True when any node carries a colour effect. */
+export const hasNodeFx = (net: NetMesh): boolean => Object.values(net.nodes).some(hasColourFx);
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 
-/** Sets effect amounts on nodes; an amount of 0 removes it. Locked nodes are skipped, like every other group edit. */
+/** Sets effect amounts on nodes; an amount of 0 removes it. Locked nodes are skipped, like every other group edit, except for the surface
+ *  amount: it is a mask over the picture rather than an edit of the node, and the outer nodes are locked by default, so skipping them
+ *  would leave a plain frame around the surface. */
 export function setNodeFx(net: NetMesh, keys: Iterable<string>, patch: NodeFx): NetMesh {
   const n = cloneNet(net);
   for (const k of keys) {
     const node = n.nodes[k];
-    if (!node || node.locked) continue;
+    if (!node) continue;
     const next: NodeFx = { ...node.fx };
     for (const f of NODE_FX_KEYS) {
       const v = patch[f];
-      if (v === undefined) continue;
+      if (v === undefined || (node.locked && f !== 'relief')) continue;
       if (v > 0) next[f] = r3(clamp(v, 0, 1)); else delete next[f];
     }
     if (Object.keys(next).length) node.fx = next; else delete node.fx;
@@ -167,10 +173,16 @@ export function setNodeFx(net: NetMesh, keys: Iterable<string>, patch: NodeFx): 
   return n;
 }
 
-/** Removes every effect amount from the given nodes (all nodes when `keys` is omitted). */
+/** Removes the colour effects (grain, soften, glow) from the given nodes (all nodes when `keys` is omitted). The surface amount stays: it is
+ *  set in the Surface tab and is not a colour effect. */
 export function clearNodeFx(net: NetMesh, keys?: Iterable<string>): NetMesh {
   const n = cloneNet(net), list = keys ? [...keys] : Object.keys(n.nodes);
-  for (const k of list) { const node = n.nodes[k]; if (node && !node.locked) delete node.fx; }
+  for (const k of list) {
+    const node = n.nodes[k];
+    if (!node || node.locked) continue;
+    const relief = node.fx?.relief;
+    if (relief) node.fx = { relief }; else delete node.fx;
+  }
   return n;
 }
 

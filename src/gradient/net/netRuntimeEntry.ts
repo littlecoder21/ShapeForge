@@ -1,7 +1,7 @@
 import { isAnimated } from './deform';
 import { applyLocalEffectsWith, hasLocalEffects, scaleFilterLengths } from './localEffects';
 import { renderNetPixels } from './raster';
-import type { NetEffect, NetMesh } from './types';
+import { hasReliefMotion, type NetEffect, type NetMesh } from './types';
 import type { LayerAnimation } from '../engine/model';
 import { animateNet, hasNetAnimation } from './animation';
 
@@ -93,7 +93,7 @@ function mountOne(el: HTMLCanvasElement, options: MountOptions): void {
   mounted.add(el);
 
   const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const animated = cfg.animate !== false && !reduced && (isAnimated(cfg.net.deform) || hasNetAnimation(cfg.animation));
+  const animated = cfg.animate !== false && !reduced && (isAnimated(cfg.net.deform) || hasNetAnimation(cfg.animation) || hasReliefMotion(cfg.net));
   const dpr = () => Math.min(window.devicePixelRatio || 1, 2);
   // the size on screen (transforms such as the scaled stage included), in 8 px steps so a 1 px wobble never repaints
   const sizeFor = (budget: number): [number, number] | null => {

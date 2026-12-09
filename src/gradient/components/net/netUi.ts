@@ -8,9 +8,9 @@ import type { Frame, NetMesh } from '../../net/types';
 /* Grid-editor UI state. It is deliberately NOT part of the project (selection, tool and view options are not history and not saved);
  * the mesh itself always goes through the studio store so undo / redo, persistence and export see every change. */
 
-export type NetTab = 'mesh' | 'node' | 'color' | 'regions' | 'deform' | 'animation' | 'presets' | 'convert' | 'fx' | 'shader';
+export type NetTab = 'mesh' | 'node' | 'color' | 'surface' | 'regions' | 'deform' | 'animation' | 'presets' | 'convert' | 'fx' | 'shader';
 export const NET_TABS: { id: NetTab; label: string }[] = [
-  { id: 'presets', label: 'Presets' }, { id: 'mesh', label: 'Mesh' }, { id: 'node', label: 'Node' }, { id: 'color', label: 'Color' },
+  { id: 'presets', label: 'Presets' }, { id: 'mesh', label: 'Mesh' }, { id: 'node', label: 'Node' }, { id: 'color', label: 'Color' }, { id: 'surface', label: 'Surface' },
   { id: 'regions', label: 'Regions' }, { id: 'deform', label: 'Deform' }, { id: 'animation', label: 'Animation' }, { id: 'fx', label: 'Effects' }, { id: 'shader', label: 'Shader' }, { id: 'convert', label: 'Convert' },
 ];
 

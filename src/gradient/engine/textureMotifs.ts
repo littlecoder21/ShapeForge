@@ -39,6 +39,8 @@ export interface ReliefLayer {
   flat?: number;
   /** base edge softness 0…1 (the Edge softness control scales it) */
   soft?: number;
+  /** the preset's own crispness 0…1 (the Crisp edges control adds to it) */
+  sharp?: number;
   stagger?: boolean;
   /** bumps → dimples */
   invert?: boolean;
@@ -812,6 +814,7 @@ export function ridgeHeight(profile: ReliefProfile, u: number, flat: number, sof
       return lin + (sstep(lin) - lin) * soft * 0.8;
     }
     case 'pleat': { const lin = 1 - Math.abs(2 * w - 1); return lin + (sstep(lin) - lin) * soft; }
+    case 'blade': { const lin = 1 - Math.abs(2 * w - 1); return Math.pow(lin, 1.4 + (1 - soft) * 1.4); } // concave flanks meeting in a knife-edge crest, a flat valley between
     case 'sheet': return 0.5 - 0.5 * Math.cos(w * Math.PI * 2); // only used for the valley-shadow term; the tone itself is drawn by sheetTone()
   }
 }
@@ -861,13 +864,18 @@ function renderRidges(L: ReliefLayer, c: Ctx): void {
   const P = c.P;
   const profile: ReliefProfile = P.reliefProfile === 'auto' ? L.profile ?? 'sine' : P.reliefProfile;
   const count = clamp(Math.round(P.ridgeCount > 0 ? P.ridgeCount : L.count), 1, 12), width = TILE / count;
-  const flat = clamp((L.flat ?? 0.3) * (P.strokeWidth / 100), 0, 0.8), soft = clamp((L.soft ?? 0.5) * (P.reliefSoft / 50), 0, 1);
+  // Crisp edges: 0 draws exactly what the preset always drew; above 0 the corners lose their softness, the profile is sampled more finely
+  // (so a crease is one thin line, not a smear), the highlight tightens, and creases get a catch-light / dark line of their own.
+  const sharp = clamp((L.sharp ?? 0) + P.reliefSharp / 100, 0, 1);
+  const flat = clamp((L.flat ?? 0.3) * (P.strokeWidth / 100), 0, 0.8), soft = clamp((L.soft ?? 0.5) * (P.reliefSoft / 50), 0, 1) * (1 - sharp);
   const depth = P.reliefDepth / 100, occlusion = P.reliefOcclusion / 100, gloss = P.reliefGloss / 100, shift = P.phase / 100;
   const theta = (clamp(P.reliefLight, -90, 90) * Math.PI) / 180, lx = Math.sin(theta), lz = Math.cos(theta);
-  const hl = Math.hypot(lx, lz + 1), hx = lx / hl, hz = (lz + 1) / hl, flatSpec = Math.pow(hz, 40);
-  const STEPS = 96, amp = 0.34 * depth, d = 0.5 / STEPS;
+  const hl = Math.hypot(lx, lz + 1), hx = lx / hl, hz = (lz + 1) / hl, specPow = 40 + 160 * sharp, flatSpec = Math.pow(hz, specPow);
+  const STEPS = 96 + Math.round(160 * sharp), amp = 0.34 * depth, d = 0.5 / STEPS, dj = 1.2 / STEPS;
   const shadow: { u: number; a: number }[] = [], light: { u: number; a: number }[] = [];
   const mirror = P.reliefLight > 0 ? -1 : 1, strength = clamp(Math.abs(P.reliefLight) / 35, 0.3, 1.6);
+  const edge = profile === 'sawtooth' ? flat - 0.3 * sharp : flat; // crisp sawteeth drop off a narrower cliff
+  const slopeAt = (u: number) => clamp((amp * (ridgeHeight(profile, u - shift + d, edge, soft) - ridgeHeight(profile, u - shift - d, edge, soft))) / (2 * d), -6, 6);
   for (let i = 0; i <= STEPS; i++) {
     if (profile === 'sheet') {
       // light from the left (negative) puts the soft shadow on the right-hand slope of each ridge; positive mirrors it
@@ -875,14 +883,21 @@ function renderRidges(L: ReliefLayer, c: Ctx): void {
       shadow.push({ u, a: t.s }); light.push({ u, a: t.h });
       continue;
     }
-    const u = i / STEPS, y = ridgeHeight(profile, u - shift, flat, soft);
-    const slope = clamp((amp * (ridgeHeight(profile, u - shift + d, flat, soft) - ridgeHeight(profile, u - shift - d, flat, soft))) / (2 * d), -6, 6);
+    const u = i / STEPS, y = ridgeHeight(profile, u - shift, edge, soft);
+    const slope = slopeAt(u);
     const inv = Math.hypot(slope, 1), nx = -slope / inv, nz = 1 / inv;
     const diff = nx * lx + nz * lz - lz; // < 0 turned away from the light, > 0 facing it
-    const spec = Math.max(0, Math.pow(Math.max(0, nx * hx + nz * hz), 40) - flatSpec);
+    const spec = Math.max(0, Math.pow(Math.max(0, nx * hx + nz * hz), specPow) - flatSpec);
     const valley = occlusion * Math.pow(1 - y, 1.7) * Math.min(1, depth * 1.2) * 0.44;
-    shadow.push({ u, a: clamp(0.95 * Math.max(0, -diff) + valley, 0, 0.82) });
-    light.push({ u, a: clamp(1.1 * Math.max(0, diff) + gloss * spec * 0.7, 0, 0.8) });
+    let crease = 0, rim = 0;
+    if (sharp > 0) {
+      // how abruptly the slope turns here: < 0 on a crest (catch-light), > 0 in a valley (dark crease)
+      const jump = slopeAt(u + dj) - slopeAt(u - dj);
+      rim = sharp * clamp(-jump * 0.55, 0, 0.75) * (0.6 + 0.4 * Math.min(1, strength));
+      crease = sharp * clamp(jump * 0.5, 0, 0.6);
+    }
+    shadow.push({ u, a: clamp((0.95 + 0.25 * sharp) * Math.max(0, -diff) + valley + crease, 0, 0.82 + 0.08 * sharp) });
+    light.push({ u, a: clamp((1.1 + 0.4 * sharp) * Math.max(0, diff) + gloss * spec * 0.7 + rim, 0, 0.8 + 0.1 * sharp) });
   }
   const stopsOf = (pts: { u: number; a: number }[], colour: string) => simplifyStops(pts).map(p => `<stop offset="${f3(p.u)}" stop-color="${colour}" stop-opacity="${f3(p.a)}"/>`).join('');
   const a = `rl${c.uid++}`, b = `rl${c.uid++}`, vec = `gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${f2(width)}" y2="0" spreadMethod="repeat"`;
@@ -899,12 +914,15 @@ function renderBumps(L: ReliefLayer, c: Ctx): void {
   const theta = (clamp(P.reliefLight, -90, 90) * Math.PI) / 180, flip = L.invert ? -1 : 1;
   const dl = Math.hypot(Math.sin(theta), 0.7), dx = (flip * Math.sin(theta)) / dl, dy = (-flip * 0.7) / dl; // unit vector from the bump towards the light
   const uid = c.uid++, id = (name: string) => `${name}${uid}`;
-  const hiA = clamp(0.5 * gloss * Math.sqrt(depth) + 0.18 * depth, 0, 0.95), shA = clamp(0.62 * depth, 0, 0.9), ctA = clamp(0.42 * occlusion * Math.sqrt(depth), 0, 0.9);
+  const sharp = clamp((L.sharp ?? 0) + P.reliefSharp / 100, 0, 1);
+  // Crisp edges: a tighter, brighter highlight and a shadow that holds until the rim, so each bump has a defined edge
+  const hiA = clamp((0.5 * gloss * Math.sqrt(depth) + 0.18 * depth) * (1 + 0.5 * sharp), 0, 0.95), shA = clamp(0.62 * depth * (1 + 0.25 * sharp), 0, 0.9), ctA = clamp(0.42 * occlusion * Math.sqrt(depth) * (1 + 0.4 * sharp), 0, 0.9);
   const fo = (k: number) => `fx="${f2(0.5 + dx * k)}" fy="${f2(0.5 + dy * k)}"`;
+  const at = (plain: string, value: number) => (sharp > 0 ? f3(value) : plain); // the plain strings keep a preset without Crisp edges byte-for-byte as it was
   c.defs.push(
-    `<radialGradient id="${id('bh')}" cx=".5" cy=".5" r=".5" ${fo(0.3)}><stop offset="0" stop-color="${c.color}" stop-opacity="${f3(hiA)}"/><stop offset=".38" stop-color="${c.color}" stop-opacity="${f3(hiA * 0.32)}"/><stop offset=".85" stop-color="${c.color}" stop-opacity="0"/></radialGradient>`,
-    `<radialGradient id="${id('bs')}" cx=".5" cy=".5" r=".5" ${fo(-0.3)}><stop offset=".4" stop-color="${P.shadowColor}" stop-opacity="0"/><stop offset=".75" stop-color="${P.shadowColor}" stop-opacity="${f3(shA * 0.4)}"/><stop offset="1" stop-color="${P.shadowColor}" stop-opacity="${f3(shA)}"/></radialGradient>`,
-    `<radialGradient id="${id('bc')}" cx=".5" cy=".5" r=".5"><stop offset=".68" stop-color="${P.shadowColor}" stop-opacity="0"/><stop offset=".82" stop-color="${P.shadowColor}" stop-opacity="${f3(ctA)}"/><stop offset="1" stop-color="${P.shadowColor}" stop-opacity="0"/></radialGradient>`,
+    `<radialGradient id="${id('bh')}" cx=".5" cy=".5" r=".5" ${fo(0.3)}><stop offset="0" stop-color="${c.color}" stop-opacity="${f3(hiA)}"/><stop offset="${at('.38', 0.38 - 0.2 * sharp)}" stop-color="${c.color}" stop-opacity="${f3(hiA * 0.32)}"/><stop offset="${at('.85', 0.85 - 0.3 * sharp)}" stop-color="${c.color}" stop-opacity="0"/></radialGradient>`,
+    `<radialGradient id="${id('bs')}" cx=".5" cy=".5" r=".5" ${fo(-0.3)}><stop offset="${at('.4', 0.4 + 0.3 * sharp)}" stop-color="${P.shadowColor}" stop-opacity="0"/><stop offset="${at('.75', 0.75 + 0.15 * sharp)}" stop-color="${P.shadowColor}" stop-opacity="${f3(shA * 0.4)}"/><stop offset="1" stop-color="${P.shadowColor}" stop-opacity="${f3(shA)}"/></radialGradient>`,
+    `<radialGradient id="${id('bc')}" cx=".5" cy=".5" r=".5"><stop offset="${at('.68', 0.68 + 0.12 * sharp)}" stop-color="${P.shadowColor}" stop-opacity="0"/><stop offset="${at('.82', 0.82 + 0.1 * sharp)}" stop-color="${P.shadowColor}" stop-opacity="${f3(ctA)}"/><stop offset="1" stop-color="${P.shadowColor}" stop-opacity="0"/></radialGradient>`,
   );
   const centres: Pair[] = [];
   for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) centres.push([(i + 0.5 + (L.stagger && j % 2 ? 0.5 : 0)) * px, (j + 0.5) * py]);

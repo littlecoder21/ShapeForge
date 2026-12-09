@@ -22,7 +22,7 @@ self.onmessage = (event: MessageEvent<RenderJob>) => {
     const mask = job.animationMask ? rasterizeAnimationMask(scene) : null;
     const animationMask = mask?.data.buffer;
     const sceneForEffects = job.quality === 'full' && hasLocalEffects(job.net) ? scene : undefined;
-    if (sceneForEffects) for (const cell of sceneForEffects.cells) delete cell.motion;
+    if (sceneForEffects) { sceneForEffects.relief = null; for (const cell of sceneForEffects.cells) delete cell.motion; }
     const response = {
       id: job.id,
       w: job.w,

@@ -103,13 +103,17 @@ const reliefPresets: VisualPreset[] = [
   { id: 'sawtooth', name: 'Sawtooth panel', values: { palette: ['#f97316', '#facc15', '#22c55e', '#06b6d4'], pattern: 'relief-sawtooth-ridges', ridgeWidth: 56, ridgeCount: 0, angle: 0, depth: 70, occlusion: 40, light: -40, gloss: 70, strength: 100, shadowTint: 40, colorSize: 100, sheen: 0, grain: 8 } },
   { id: 'dunes', name: 'Wide dunes', values: { palette: ['#fbbf24', '#f97316', '#be123c', '#4c1d95'], pattern: 'relief-wide-swell', ridgeWidth: 260, ridgeCount: 0, angle: 0, depth: 60, occlusion: 35, light: -35, gloss: 60, strength: 95, shadowTint: 50, colorSize: 100, sheen: 15, grain: 6 } },
   { id: 'pillows', name: 'Pillow quilt', values: { palette: ['#fda4af', '#fcd34d', '#a78bfa', '#38bdf8'], pattern: 'relief-pillow-bumps', ridgeWidth: 70, ridgeCount: 0, angle: 0, depth: 100, occlusion: 90, light: -35, gloss: 110, strength: 90, shadowTint: 50, colorSize: 100, sheen: 0, grain: 0 } },
+  { id: 'razor', name: 'Razor pleats', values: { palette: ['#0f172a', '#6366f1', '#ec4899', '#fde047'], pattern: 'relief-razor-pleats', ridgeWidth: 44, ridgeCount: 0, angle: 20, depth: 95, occlusion: 30, light: -50, gloss: 170, strength: 100, shadowTint: 30, colorSize: 100, sharp: 0, sheen: 25, grain: 0 } },
+  { id: 'blade', name: 'Blade ribs', values: { palette: ['#22d3ee', '#a78bfa', '#f472b6', '#fb923c'], pattern: 'relief-blade-ribs', ridgeWidth: 40, ridgeCount: 0, angle: 0, depth: 90, occlusion: 35, light: -45, gloss: 150, strength: 100, shadowTint: 40, colorSize: 100, sharp: 0, sheen: 30, grain: 0 } },
+  { id: 'prism', name: 'Prism slabs', values: { palette: ['#111827', '#2563eb', '#c026d3', '#f43f5e'], pattern: 'relief-prism-slabs', ridgeWidth: 150, ridgeCount: 0, angle: -32, depth: 85, occlusion: 20, light: 40, gloss: 120, strength: 100, shadowTint: 20, colorSize: 100, sharp: 0, sheen: 40, grain: 0 } },
+  { id: 'crisp-glass', name: 'Crisp fluted glass', values: { palette: ['#e0f2fe', '#a5b4fc', '#f0abfc', '#fde68a'], pattern: 'relief-fluted-glass', ridgeWidth: 26, ridgeCount: 0, angle: 0, depth: 85, occlusion: 35, light: 25, gloss: 170, strength: 95, shadowTint: 45, colorSize: 100, sharp: 70, sheen: 35, grain: 0 } },
   { id: 'hobnail', name: 'Hobnail glass', values: { palette: ['#a5f3fc', '#e9d5ff', '#fbcfe8', '#bbf7d0'], pattern: 'relief-hobnail', ridgeWidth: 40, ridgeCount: 0, angle: 0, depth: 95, occlusion: 80, light: -30, gloss: 180, strength: 90, shadowTint: 60, colorSize: 100, sheen: 20, grain: 0 } },
 ];
 const reliefPatternOptions = TEXTURES.filter(t => t.family === 'relief').map(t => ({ id: t.id, label: t.label }));
 const reliefControls: VisualControl[] = [
   { key: 'pattern', label: 'Surface pattern', min: 0, max: 0, options: reliefPatternOptions },
   ctrl('ridgeWidth', 'Ridge width', 12, 300, 'px'), ctrl('ridgeCount', 'Ridges per tile (0 = pattern default)', 0, 12, '', 1), ctrl('angle', 'Ridge direction', 0, 360, '°'),
-  ctrl('depth', 'Relief depth', 0, 200), ctrl('occlusion', 'Valley shadow', 0, 200), ctrl('light', 'Light direction', -90, 90, '°'), ctrl('gloss', 'Gloss', 0, 300), ctrl('softness', 'Edge softness', 0, 100),
+  ctrl('depth', 'Relief depth', 0, 200), ctrl('occlusion', 'Valley shadow', 0, 200), ctrl('light', 'Light direction', -90, 90, '°'), ctrl('gloss', 'Gloss', 0, 300), ctrl('softness', 'Edge softness', 0, 100), ctrl('sharp', 'Crisp edges', 0, 100),
   ctrl('strength', 'Relief strength', 0, 100), ctrl('shadowTint', 'Shadow tint', 0, 100), ctrl('colorSize', 'Colour blend width', 30, 160), ctrl('split', 'Colour split position', 10, 90), ctrl('tilt', 'Colour split tilt', -60, 60), ctrl('leftChange', 'Left colour change height', 10, 90), ctrl('rightChange', 'Right colour change height', 10, 90), ctrl('sheen', 'Sheen', 0, 100), ctrl('grain', 'Paint grain', 0, 100),
 ];
 
@@ -489,7 +493,7 @@ function buildRelief(c: VisualConfig) {
     ...DEFAULT_TEXTURE, enabled: true, pattern, scale: Math.max(4, Math.round(width * geometry.count)), angle: ((direction % 360) + 360) % 360,
     opacity: strength, blend: 'normal', color: '#ffffff', shadowColor: shadow, seed: 17, ridgeCount,
     reliefDepth: clamp(num(c, 'depth', 100), 0, 200), reliefOcclusion: clamp(num(c, 'occlusion', 100), 0, 200), reliefLight: clamp(num(c, 'light', -35), -90, 90),
-    reliefGloss: clamp(num(c, 'gloss', 100), 0, 300), reliefSoft: clamp(num(c, 'softness', 50), 0, 100),
+    reliefGloss: clamp(num(c, 'gloss', 100), 0, 300), reliefSoft: clamp(num(c, 'softness', 50), 0, 100), reliefSharp: clamp(num(c, 'sharp', 0), 0, 100),
   } satisfies TextureData;
 
   // the paint: a smooth colour FIELD (a true weighted blend, not stacked blobs), so the four corner colours stay vivid and the middle
@@ -535,7 +539,7 @@ const defs: VisualBuilderDefinition[] = [
   withShared('metallic', 'Metallic', '2D reflective banding and directional surface texture for polished, brushed, or patinated metal looks.', metallicPresets, defaultBase(['#111827', '#e5edf3', '#617080'], '#131a22', { roughness: 32, bandScale: 42, brushed: 46, scratches: 12, oxidation: 0, reflections: 4, finish: 'linear' }), metalControls, buildMetallic),
   withShared('glass', 'Glass', 'Tinted, frosted, and highlighted glass-like overlays. The preview includes a configurable background; no true optical depth is implied.', glassPresets, defaultBase(['#b8ecff', '#ffffff', '#6bc4e8'], '#24364b', { tintOpacity: 32, frost: 28, refraction: 28, edge: 68, droplets: 0, thickness: 9, reflection: 55 }), glassControls, buildGlass),
   withShared('holographic', 'Holographic', 'Procedural iridescent spectrum, diffraction lines, and foil grain; not a thin-film physics simulation.', holoPresets, defaultBase(['#ff4d9d', '#ffc857', '#4de2c5', '#7272ff'], '#171329', { frequency: 64, spread: 72, intensity: 78, grain: 18, distortion: 28 }), holoControls, buildHolographic),
-  withShared('relief', 'Relief surface', 'Painted corrugated sheets, ribs, pleats and bumps: a four-corner colour field lit as a real surface, with deep valleys and soft highlights. Colours are the four corners (top-left, bottom-left, top-right, bottom-right).', reliefPresets, defaultBase(['#f78009', '#db1523', '#1fe088', '#088be2'], '#10131c', { pattern: 'relief-painted-roofing', ridgeWidth: 79, ridgeCount: 0, angle: 0, depth: 55, occlusion: 0, light: -35, gloss: 40, softness: 50, strength: 100, shadowTint: 0, colorSize: 100, split: 50, tilt: -13, leftChange: 33, rightChange: 68, sheen: 0, grain: 0, animate: false }), reliefControls, buildRelief),
+  withShared('relief', 'Relief surface', 'Painted corrugated sheets, ribs, pleats and bumps: a four-corner colour field lit as a real surface, with deep valleys and soft highlights. Colours are the four corners (top-left, bottom-left, top-right, bottom-right).', reliefPresets, defaultBase(['#f78009', '#db1523', '#1fe088', '#088be2'], '#10131c', { pattern: 'relief-painted-roofing', ridgeWidth: 79, ridgeCount: 0, angle: 0, depth: 55, occlusion: 0, light: -35, gloss: 40, softness: 50, sharp: 0, strength: 100, shadowTint: 0, colorSize: 100, split: 50, tilt: -13, leftChange: 33, rightChange: 68, sheen: 0, grain: 0, animate: false }), reliefControls, buildRelief),
 ];
 
 export const VISUAL_BUILDERS = defs;

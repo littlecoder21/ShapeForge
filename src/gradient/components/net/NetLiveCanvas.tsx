@@ -2,7 +2,7 @@ import { memo, useEffect, useRef } from 'react';
 import { applyLocalEffects, hasLocalEffects } from '../../net/effects';
 import { renderNetToCanvas } from '../../net/canvas';
 import { isAnimated } from '../../net/deform';
-import type { NetMesh } from '../../net/types';
+import { hasReliefMotion, type NetMesh } from '../../net/types';
 import type { Scene } from '../../net/scene';
 import { animateNet, hasNetAnimation } from '../../net/animation';
 import type { LayerAnimation } from '../../engine/model';
@@ -57,7 +57,7 @@ function NetLiveCanvas({ net, canvas, bleed = 0, playing = false, animation, tes
   const idRef = useRef(0);
   const versionRef = useRef(0);
   const draftPx = useRef(DRAFT_PX), draftMs = useRef(0), draftSeen = useRef(0), sentAt = useRef(0);
-  const animated = isAnimated(net.deform) || hasNetAnimation(animation);
+  const animated = isAnimated(net.deform) || hasNetAnimation(animation) || hasReliefMotion(net);
   const W = canvas.w, H = canvas.h;
   const keyRef = useRef(sourceKey);
   keyRef.current = sourceKey;

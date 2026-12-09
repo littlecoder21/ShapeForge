@@ -17,7 +17,7 @@ export type FalloffTarget = 'opacity' | 'size' | 'density' | 'stroke' | 'distort
 
 /** Renderer families. A preset is a recipe of one or more layers of these kinds. */
 export type TextureKind = 'noise' | 'scatter' | 'strokes' | 'lines' | 'waves' | 'rings' | 'cells' | 'tiling' | 'weave' | 'relief';
-export type ReliefProfile = 'sine' | 'trapezoid' | 'round' | 'sawtooth' | 'pleat' | 'sheet';
+export type ReliefProfile = 'sine' | 'trapezoid' | 'round' | 'sawtooth' | 'pleat' | 'blade' | 'sheet';
 
 /** What a texture can do. A control is only offered when the selected texture has its capability. */
 export type TextureCapability =
@@ -91,6 +91,8 @@ export interface TextureParams {
   reliefGloss: number;
   /** Rounds the corners where flat parts meet slopes, %. */
   reliefSoft: number;
+  /** Crisp edges, %: razor-sharp creases with a thin catch-light, tighter highlights and stronger shadows. Adds to the preset's own crispness (0 = as designed). */
+  reliefSharp: number;
 }
 export type ReliefProfileChoice = 'auto' | ReliefProfile;
 
@@ -126,7 +128,7 @@ export const DISTRIBUTION_OPTIONS: { id: TextureDistribution; label: string }[] 
 export const RELIEF_PROFILE_OPTIONS: { id: ReliefProfileChoice; label: string }[] = [
   { id: 'auto', label: 'Preset default' }, { id: 'sine', label: 'Corrugated wave' }, { id: 'trapezoid', label: 'Trapezoid (flat crest)' },
   { id: 'round', label: 'Round ribs' }, { id: 'sawtooth', label: 'Sawtooth' }, { id: 'pleat', label: 'Pleat / fold' },
-  { id: 'sheet', label: 'Painted sheet (soft shadow)' },
+  { id: 'blade', label: 'Blade (knife-edge ribs)' }, { id: 'sheet', label: 'Painted sheet (soft shadow)' },
 ];
 export const FALLOFF_OPTIONS: { id: FalloffMode; label: string }[] = [
   { id: 'none', label: 'None' }, { id: 'linear', label: 'Linear' }, { id: 'radial', label: 'Radial' }, { id: 'smooth', label: 'Smooth' }, { id: 'edge', label: 'Edge' },
@@ -187,12 +189,13 @@ export const CONTROLS: TextureControl[] = [
   { id: 'detailDensity', label: 'Detail density', hint: 'How much fine detail there is.', type: 'range', min: 0, max: 100, step: 1, unit: '%', def: 50, group: 'detail', tier: 'advanced', needs: 'detail', when: detailOn, familyLabels: { paper: 'Fleck density', material: 'Fleck density' } },
 
   { id: 'ridgeCount', label: 'Ridges per tile', hint: 'How many ridges (or bumps per row) fit in one tile. The ridge width on screen is Tile size ÷ this number. 0 keeps the preset’s own count.', type: 'range', min: 0, max: 12, step: 1, def: 0, group: 'geometry', tier: 'basic', needs: 'relief', labels: { relief: 'Ridges per tile' } },
-  { id: 'reliefProfile', label: 'Ridge profile', hint: 'Cross-section of every ridge: rounded wave, flat-topped trapezoid, half-round rib, sawtooth or sharp pleat.', type: 'select', options: RELIEF_PROFILE_OPTIONS, def: 'auto', group: 'geometry', tier: 'basic', needs: 'relief' },
+  { id: 'reliefProfile', label: 'Ridge profile', hint: 'Cross-section of every ridge: rounded wave, flat-topped trapezoid, half-round rib, sawtooth, sharp pleat or knife-edge blade.', type: 'select', options: RELIEF_PROFILE_OPTIONS, def: 'auto', group: 'geometry', tier: 'basic', needs: 'relief' },
   { id: 'reliefDepth', label: 'Depth', hint: 'How tall the relief is. Deeper relief means steeper slopes, so stronger light and shadow.', type: 'range', min: 0, max: 200, step: 5, unit: '%', def: 100, group: 'rendering', tier: 'basic', needs: 'relief' },
   { id: 'reliefOcclusion', label: 'Valley shadow', hint: 'Darkness that collects in the valleys, which is what gives a corrugated surface its sense of depth.', type: 'range', min: 0, max: 200, step: 5, unit: '%', def: 100, group: 'rendering', tier: 'basic', needs: 'relief' },
   { id: 'reliefLight', label: 'Light direction', hint: 'Where the light comes from: −90° from the left, 0° straight on, +90° from the right. Rotate the pattern with Angle to light ridges from above.', type: 'range', min: -90, max: 90, step: 1, unit: '°', def: -35, group: 'rendering', tier: 'basic', needs: 'relief' },
   { id: 'reliefGloss', label: 'Gloss', hint: 'Strength of the shiny highlight on the slopes facing the light (painted metal = high, matte plaster = low).', type: 'range', min: 0, max: 300, step: 5, unit: '%', def: 100, group: 'rendering', tier: 'basic', needs: 'relief' },
   { id: 'reliefSoft', label: 'Edge softness', hint: 'Rounds the corners where a flat crest or valley meets a slope. 0 = crisp fold, 100 = smooth wave.', type: 'range', min: 0, max: 100, step: 1, unit: '%', def: 50, group: 'rendering', tier: 'advanced', needs: 'relief' },
+  { id: 'reliefSharp', label: 'Crisp edges', hint: 'Makes the surface razor sharp: finer detail along every crease, a thin bright catch-light on the crests, darker creases, a tighter highlight and stronger light and shadow. 0 keeps the preset as designed.', type: 'range', min: 0, max: 100, step: 1, unit: '%', def: 0, group: 'rendering', tier: 'basic', needs: 'relief' },
 
   { id: 'threshold', label: 'Threshold', hint: 'Cut a noise field to crisp blobs: everything below the threshold disappears. 0 = off.', type: 'range', min: 0, max: 95, step: 1, unit: '%', def: 0, group: 'rendering', tier: 'advanced', needs: 'threshold' },
   { id: 'octaves', label: 'Fine / coarse detail', hint: 'Octaves of the noise field: more octaves add finer detail on top of the coarse shapes. 0 keeps the preset’s own value.', type: 'range', min: 0, max: 6, step: 1, def: 0, group: 'rendering', tier: 'advanced', needs: 'octaves' },

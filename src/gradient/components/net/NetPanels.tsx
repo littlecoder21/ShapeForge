@@ -18,6 +18,7 @@ import NetDeformPanel from './NetDeformPanel';
 import NetFxPanel from './NetFxPanel';
 import NetNodePanel from './NetNodePanel';
 import NetPresetPanel from './NetPresetPanel';
+import NetSurfacePanel from './NetSurfacePanel';
 import NetRegionPanel from './NetRegionPanel';
 
 /* The right-hand tools while the grid editor is on. The tab bar and the body are exported separately because the studio places them
@@ -31,7 +32,7 @@ export function NetTabBar({ cls, onPick, extra, dim = false }: { cls: string; on
   </div>;
 }
 
-const NEEDS_MESH: NetTab[] = ['mesh', 'node', 'color', 'regions', 'deform', 'animation', 'fx', 'shader'];
+const NEEDS_MESH: NetTab[] = ['mesh', 'node', 'color', 'surface', 'regions', 'deform', 'animation', 'fx', 'shader'];
 
 export function NetBody() {
   const p = useNetPanel();
@@ -49,6 +50,7 @@ export function NetBody() {
     {net && st.tab === 'mesh' && <MeshTab net={net} p={p} />}
     {net && st.tab === 'node' && <NetNodePanel />}
     {net && st.tab === 'color' && <NetColorPanel />}
+    {net && st.tab === 'surface' && <NetSurfacePanel />}
     {net && st.tab === 'regions' && <NetRegionPanel />}
     {net && st.tab === 'deform' && <NetDeformPanel />}
     {net && st.tab === 'animation' && <AnimationTab layerId={p.layerId!} net={net} />}

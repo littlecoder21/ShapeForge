@@ -6,6 +6,7 @@ import { effectLook, shapeAmount } from './fx';
 import { resolveGrid } from './grid';
 import { shaderMotionEnabled } from './animation';
 import { buildRegionRuntime, cellIndex, type RegionRuntime } from './regions';
+import { resolveRelief, type ResolvedRelief } from './reliefRender';
 import { cellKey, type NetMesh } from './types';
 
 /* ═══════════ Scene: tessellated, coloured patches ═══════════
@@ -28,13 +29,15 @@ export interface RenderOpts {
   animationMask?: boolean;
   /** upper bound of tessellated quads (safety net for extreme zoom / huge canvases) */
   maxQuads?: number;
+  /** sub-samples per pixel along each axis for the surface layer (default: 1 draft, 2 full when the image is small enough) */
+  reliefSs?: 1 | 2 | 3;
 }
 
 export interface CellMesh {
   key: string; i: number; j: number; nu: number; nv: number;
   /** vertex positions in output px, [(k * (nu+1) + i) * 2] */
   xy: Float64Array;
-  /** premultiplied r, g, b, alpha, grain·alpha per vertex (then soften·alpha and glow·alpha when the scene has them), [(k * (nu+1) + i) * scene.stride] */
+  /** premultiplied r, g, b, alpha, grain·alpha per vertex (then soften·alpha and glow·alpha when the scene has them, then surface·alpha when the surface layer is limited to nodes), [(k * (nu+1) + i) * scene.stride] */
   col: Float32Array;
   /** Shader-motion influence at each vertex, interpolated from the four nodes of the cell. */
   motion?: Float32Array;
@@ -53,9 +56,11 @@ export interface Scene {
   w: number; h: number; cells: CellMesh[]; base: Vec3 | null; seed: number; dither: boolean; stats: SceneStats;
   /** whole-mesh grain amount before per-vertex adjustments (used by the final pass for pixels no patch covers) */
   grain: number;
-  /** floats per vertex in CellMesh.col: 5, or 7 when Soften / Glow amounts are carried too */
-  stride: 5 | 7;
+  /** floats per vertex in CellMesh.col: 5, 7 when Soften / Glow amounts are carried too, 8 when the surface layer is limited to the nodes that carry it */
+  stride: 5 | 7 | 8;
   look: SceneLook;
+  /** the 3D surface layer to lay over the finished colour picture; null = none */
+  relief: ResolvedRelief | null;
 }
 
 const h00 = (t: number) => (2 * t - 3) * t * t + 1;
@@ -87,8 +92,11 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
   const field = buildColorField(net, g), regions = buildRegionRuntime(net);
   // node effects: amounts come out of the colour field as extra channels (they flow exactly like the colour) and are shaped by `reach`
   const look = effectLook(net, w), gI = field.fx.indexOf('grain'), sI = field.fx.indexOf('soften'), lI = field.fx.indexOf('glow');
-  const stride: 5 | 7 = sI >= 0 || lI >= 0 ? 7 : 5, fxMax = field.fxMax;
+  const relief = resolveRelief(net, w, h, { time, quality: opts.quality, ss: opts.reliefSs }), rI = relief?.maskNodes ? field.fx.indexOf('relief') : -1;
+  const stride: 5 | 7 | 8 = relief?.maskNodes ? 8 : sI >= 0 || lI >= 0 ? 7 : 5, fxMax = field.fxMax;
   const amount = (q: number) => (q < 0 ? 0 : shapeAmount(enc[CH + q], fxMax[q], look.reachP));
+  // the surface follows the colour blend exactly (no reach shaping): a node either carries it or not
+  const reliefAmount = () => (rI < 0 ? 0 : Math.min(1, Math.max(0, enc[CH + rI])));
   const globalGrade: Grade = { brightness: net.color.brightness, contrast: net.color.contrast, saturation: net.color.saturation, hue: net.color.hue, gamma: net.color.gamma };
   const globalActive = !isIdentityGrade(globalGrade);
   const adj = net.regions.filter(r => r.visible && r.opacity > 0 && Object.keys(r.adjust).length).map(r => ({ rt: regions.get(r.id)!, grade: gradeOf(r.adjust), grain: r.adjust.grain ?? 0 }));
@@ -205,7 +213,8 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
         if (cgActive) grain += fu0 * fv0 * cg![0] + fu1 * fv0 * cg![1] + fu0 * fv1 * cg![2] + fu1 * fv1 * cg![3];
         grain = grain < 0 ? 0 : grain > 1 ? 1 : grain;
         col[c5] = rgb[0] * alpha; col[c5 + 1] = rgb[1] * alpha; col[c5 + 2] = rgb[2] * alpha; col[c5 + 3] = alpha; col[c5 + 4] = grain * alpha;
-        if (stride === 7) { col[c5 + 5] = amount(sI) * alpha; col[c5 + 6] = amount(lI) * alpha; }
+        if (stride >= 7) { col[c5 + 5] = amount(sI) * alpha; col[c5 + 6] = amount(lI) * alpha; }
+        if (stride === 8) col[c5 + 7] = reliefAmount() * alpha;
       }
     }
     stats.quads += nuj * nvi; stats.vertices += count;
@@ -214,5 +223,6 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
   return {
     w, h, cells, base: net.base ? hexToUnit(net.base) : null, seed: net.seed, dither: net.color.dither, stats, grain: net.color.grain, stride,
     look: { grainPx: look.grainPx, softenSigma: sI >= 0 ? look.softenSigma : 0, glowSigma: lI >= 0 ? look.glowSigma : 0 },
+    relief,
   };
 }

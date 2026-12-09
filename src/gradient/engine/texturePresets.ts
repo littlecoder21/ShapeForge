@@ -31,7 +31,7 @@ const FAMILY_NAMES: { family: TextureFamily; names: string[] }[] = [
   { family: 'paper', names: ['Handmade Paper', 'Recycled Paper', 'Parchment', 'Newsprint', 'Cardstock', 'Watercolor Paper', 'Cotton Paper', 'Rice Paper', 'Crumpled Paper', 'Torn Paper Edges'] },
   { family: 'material', names: ['Granite', 'Limestone', 'Sandstone', 'Concrete', 'Clay'] },
   { family: 'organic', names: ['Plasma Texture'] },
-  { family: 'relief', names: ['Painted roofing', 'Corrugated sheet', 'Trapezoid roofing', 'Round ribs', 'Fluted glass', 'Pleated fold', 'Sawtooth ridges', 'Wide swell', 'Reeded panel', 'Pillow bumps', 'Hobnail', 'Dimples'] },
+  { family: 'relief', names: ['Painted roofing', 'Corrugated sheet', 'Trapezoid roofing', 'Round ribs', 'Fluted glass', 'Pleated fold', 'Sawtooth ridges', 'Wide swell', 'Reeded panel', 'Pillow bumps', 'Hobnail', 'Dimples', 'Blade ribs', 'Razor pleats', 'Prism slabs', 'Crisp studs'] },
 ];
 
 export const slugify = (label: string) => label.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');

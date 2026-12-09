@@ -4,7 +4,7 @@ import { fxAmount, setNodeFx, similarNodes } from '../../net/fx';
 import { shaderMotionEnabled } from '../../net/animation';
 import { handleHasEdge, indexOfKey, resolveGrid } from '../../net/grid';
 import { dragHandle, setHandleEnabled } from '../../net/handles';
-import { HANDLE_DIRS, HANDLE_LABEL, HANDLE_MODES, HANDLE_MODE_INFO, NET_FALLOFF_INFO, NET_FALLOFFS, NODE_FX_INFO, NODE_FX_KEYS } from '../../net/types';
+import { HANDLE_DIRS, HANDLE_LABEL, HANDLE_MODES, HANDLE_MODE_INFO, NET_FALLOFF_INFO, NET_FALLOFFS, NODE_FX_INFO, panelFxKeys } from '../../net/types';
 import { ColorInput, Empty } from '../ui';
 import { Btn, Num, Pick, Row, useNetPanel } from './netHooks';
 
@@ -93,8 +93,8 @@ export default function NetNodePanel() {
       <Btn wide onClick={() => flow({ softness: 0.5, spread: 1, falloff: 'smoothstep', customFalloff: 1, boundarySharpness: 0.5, stretch: 1 }, 'net-node-reset')}>Reset distribution</Btn>
     </Section>
 
-    <Section title="Colour effects" hint="grain · soften · glow" open={false}>
-      {NODE_FX_KEYS.map(k => {
+    <Section title="Colour effects" hint={panelFxKeys(net).includes('relief') ? 'grain · soften · glow · surface' : 'grain · soften · glow'} open={false}>
+      {panelFxKeys(net).map(k => {
         const { value, mixed } = fxAmount(net, keys, k);
         return <div key={k} title={NODE_FX_INFO[k].hint}>
           <Num label={mixed ? `${NODE_FX_INFO[k].label} (mixed)` : NODE_FX_INFO[k].label} value={Math.round(value * 100)} min={0} max={100} step={1} unit="%" def={0}

@@ -2,8 +2,8 @@ import { FIELD_SPACES } from '../engine/colorScience';
 import { parseColor } from '../engine/color';
 import { clamp, r3 } from './geometry';
 import {
-  DEFAULT_NET_COLOR, DEFAULT_NET_FX, DEFAULT_SURFACE, DEFORM_COMPOSITIONS, DEFORM_KINDS, HANDLE_DIRS, HANDLE_MODES, HUE_PATHS, NET_FALLOFFS, NODE_FX_KEYS, cellKey, nodeKey,
-  type DeformComposition, type HandleDir, type NetCell, type NetColor, type NetDeform, type NetEdgeSettings, type NetEffect, type NetFx, type NetGrade, type NetMesh, type NetNode, type NetRegion, type NetSurface, type NodeFx, type Vec2,
+  DEFAULT_NET_COLOR, DEFAULT_NET_FX, DEFAULT_RELIEF, DEFAULT_SURFACE, DEFORM_COMPOSITIONS, DEFORM_KINDS, HANDLE_DIRS, HANDLE_MODES, HUE_PATHS, NET_FALLOFFS, NODE_FX_KEYS, RELIEF_PATTERNS, RELIEF_PROFILES, cellKey, nodeKey,
+  type DeformComposition, type HandleDir, type NetCell, type NetColor, type NetDeform, type NetEdgeSettings, type NetEffect, type NetFx, type NetGrade, type NetMesh, type NetNode, type NetRegion, type NetRelief, type NetReliefImage, type NetSurface, type NodeFx, type Vec2,
 } from './types';
 
 /* Validation / repair for net meshes loaded from a project file, a preset or the clipboard.
@@ -77,6 +77,44 @@ export function normalizeNetFx(raw: unknown): Partial<NetFx> | undefined {
     if (Math.abs(v - d[k]) > 1e-9) out[k] = v;
   };
   take('reach', 0, 1); take('grainSize', 1, 8); take('softenSize', 0.2, 6); take('glowSize', 1, 20);
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Ranges of the numeric surface settings (the Surface tab and the renderer share them). */
+export const RELIEF_RANGES = {
+  size: [0.5, 40], angle: [-360, 360], aspect: [0.25, 4], gap: [0, 0.6], corner: [0, 1], bevel: [0.04, 1], dome: [0, 1], stagger: [0, 1], warp: [0, 1],
+  depth: [0, 2], refraction: [0, 2], dispersion: [0, 1], frost: [0, 1], grain: [0, 1], light: [-360, 720], shine: [0, 2], gloss: [0, 1], shade: [0, 2], edge: [0, 2],
+  occlusion: [-1, 1], strength: [0, 1], drift: [-3, 3], spin: [-120, 120],
+} as const satisfies Record<string, readonly [number, number]>;
+export type ReliefNumberKey = keyof typeof RELIEF_RANGES;
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+export const RELIEF_IMAGE_MAX_EDGE = 320;
+
+/** A height-map picture: small integer size and exactly w × h bytes of base64 data, or nothing. */
+export function normalizeReliefImage(raw: unknown): NetReliefImage | undefined {
+  const r = obj(raw), w = Math.round(num(r.w, 0, 4096, 0)), h = Math.round(num(r.h, 0, 4096, 0));
+  if (w < 2 || h < 2 || w > RELIEF_IMAGE_MAX_EDGE || h > RELIEF_IMAGE_MAX_EDGE || typeof r.data !== 'string' || !BASE64.test(r.data)) return undefined;
+  const pad = r.data.endsWith('==') ? 2 : r.data.endsWith('=') ? 1 : 0;
+  if (r.data.length % 4 !== 0 || (r.data.length / 4) * 3 - pad !== w * h) return undefined;
+  return { w, h, data: r.data };
+}
+
+/** The surface layer. Only values that differ from the defaults are kept; nothing but defaults returns undefined. */
+export function normalizeRelief(raw: unknown): Partial<NetRelief> | undefined {
+  const r = obj(raw), d = DEFAULT_RELIEF, out: Partial<NetRelief> = {};
+  if (r.on === true) out.on = true;
+  const pattern = pick(r.pattern, RELIEF_PATTERNS, d.pattern); if (pattern !== d.pattern) out.pattern = pattern;
+  const profile = pick(r.profile, RELIEF_PROFILES, d.profile); if (profile !== d.profile) out.profile = profile;
+  const limit = r.limit === 'nodes' ? 'nodes' : 'all'; if (limit !== d.limit) out.limit = limit;
+  const fit = r.imageFit === 'tile' ? 'tile' : 'cover'; if (fit !== d.imageFit) out.imageFit = fit;
+  for (const k of ['snap', 'invert'] as const) if (typeof r[k] === 'boolean' && r[k] !== d[k]) out[k] = r[k] as boolean;
+  for (const k of Object.keys(RELIEF_RANGES) as ReliefNumberKey[]) {
+    if (r[k] === undefined) continue;
+    const [lo, hi] = RELIEF_RANGES[k], v = Math.round(num(r[k], lo, hi, d[k]) * 1000) / 1000;
+    if (Math.abs(v - d[k]) > 1e-9) out[k] = v;
+  }
+  const image = normalizeReliefImage(r.image);
+  if (image) out.image = image;
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -166,6 +204,8 @@ export function normalizeNet(raw: unknown): NetMesh | null {
   if (net.name === undefined) delete net.name;
   const look = normalizeNetFx(r.fx);
   if (look) net.fx = look;
+  const relief = normalizeRelief(r.relief);
+  if (relief) net.relief = relief;
   const nr = rows.length, nc = cols.length;
   let present = 0;
   rows.forEach((rid, ri) => cols.forEach((cid, ci) => {
