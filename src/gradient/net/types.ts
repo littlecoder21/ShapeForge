@@ -90,6 +90,8 @@ export interface NetNode {
   boundarySharpness?: number;
   /** geometry-aware colour stretch, 0…2 (1 = default) */
   stretch?: number;
+  /** manual depth override, % of the canvas width (positive toward the viewer). It is added to the automatic and fold depth and fades smoothly across the cells around the node. */
+  depth?: number;
   locked?: boolean; hidden?: boolean; label?: string;
 }
 
@@ -300,6 +302,139 @@ export const hasRelief = (net: Pick<NetMesh, 'relief'>): boolean => !!net.relief
 /** True when the surface layer moves by itself (drifting pattern or rotating light). */
 export const hasReliefMotion = (net: Pick<NetMesh, 'relief'>): boolean => hasRelief(net) && (Math.abs(net.relief!.drift ?? 0) > 1e-6 || Math.abs(net.relief!.spin ?? 0) > 1e-6);
 
+/* ═══════════ Fold & depth (2.5D sheet) ═══════════
+ * The mesh stays a 2D editing surface. Every sampled surface vertex additionally gets a depth (z, growing toward the viewer), from three
+ * sources that add up: the parts of the sheet that the Bézier handles have turned over (inferred automatically, they become layers lying
+ * on top of — or below — the rest), explicit folds (mountain / valley ridges anchored in the mesh's own row / column space, so they follow
+ * every deformation) and optional manual depth on nodes. The rasteriser then tests depth per pixel, so the frontmost surface always covers
+ * the rear one, whatever order the cells are drawn in. Normals come from the 3D geometry and drive subtle light, soft fold shadows and
+ * ambient occlusion; the back of the sheet has its own material. Only values that differ from DEFAULT_DEPTH are stored. */
+export const FOLD_KINDS = ['mountain', 'valley'] as const;
+export type FoldKind = (typeof FOLD_KINDS)[number];
+export const FOLD_KIND_INFO: Readonly<Record<FoldKind, { label: string; hint: string }>> = {
+  mountain: { label: 'Mountain', hint: 'The sheet rises toward you along the fold, like the crest of a ridge.' },
+  valley: { label: 'Valley', hint: 'The sheet sinks away from you along the fold, like a crease pressed inward.' },
+};
+
+export interface NetFold {
+  id: string; name?: string; enabled: boolean;
+  kind: FoldKind;
+  /** path control points in mesh space, % of the mesh's column / row span (0,0 = top-left node, 100,100 = bottom-right): 2 points make a line, 3 a curve, 4 a cubic curve */
+  path: Vec2[];
+  /** bows the path sideways, -1…1 of its length */
+  curve: number;
+  /** turns the path around its centre, degrees */
+  direction: number;
+  /** slides the path across itself, % of the canvas width */
+  position: number;
+  /** overall strength 0…1 */
+  strength: number;
+  /** half-width of the fold on each side of the path, % of the canvas width */
+  width: number;
+  /** height of the crest (depth of the valley), % of the canvas width */
+  depth: number;
+  /** 0 = razor-sharp paper crease … 1 = soft fabric bend */
+  softness: number;
+  /** shape of the falloff: below 1 a broad shoulder, above 1 a narrow ridge */
+  falloff: number;
+  /** -0.9…0.9: one side of the fold is wider (gentler) than the other */
+  asymmetry: number;
+  /** 0 = the fold runs out to the end of its path … 1 = it fades out along the last half of the path at both ends */
+  taper: number;
+  /** organic wobble of the path, 0…1 */
+  wobble: number;
+}
+
+export const DEPTH_DEBUG = ['off', 'depth', 'normals', 'faces', 'zbuffer', 'folds'] as const;
+export type DepthDebug = (typeof DEPTH_DEBUG)[number];
+export const DEPTH_DEBUG_INFO: Readonly<Record<DepthDebug, { label: string; hint: string }>> = {
+  off: { label: 'Off', hint: 'The normal picture.' },
+  depth: { label: 'Depth', hint: 'Surface height per vertex: light = toward you, dark = away.' },
+  normals: { label: 'Normals', hint: 'The direction the visible surface faces, as colour.' },
+  faces: { label: 'Front / back', hint: 'Cyan = the front of the sheet, magenta = its back.' },
+  zbuffer: { label: 'Depth buffer', hint: 'The per-pixel depth that decides which surface is in front.' },
+  folds: { label: 'Folds', hint: 'Yellow = explicit folds, red = creases found automatically where the sheet turns over.' },
+};
+export const BACK_MODES = ['same', 'darken', 'custom'] as const;
+export type BackMode = (typeof BACK_MODES)[number];
+
+export interface NetDepth {
+  /** depth-aware rendering; off draws the cells in grid order (the earlier behaviour) */
+  on: boolean;
+  folds: NetFold[];
+  /** infer depth from the parts of the sheet the handles have turned over */
+  auto: boolean;
+  /** height of one turned-over layer, % of the canvas width */
+  autoDepth: number;
+  /** where turned-over parts lie: on top of the rest or behind it */
+  autoSide: 'front' | 'back';
+  /** width of the bend where the sheet turns over, % of the canvas width */
+  autoSoft: number;
+  /** strength of the manual node depths, 0…3 */
+  manualGain: number;
+  /* light */
+  lit: boolean;
+  /** where the light comes from, degrees (0 = from above, 90 = from the right, 180 = from below) */
+  lightAngle: number;
+  /** height of the light above the surface, degrees */
+  lightElev: number;
+  /** how strongly the surface shading shows */
+  lightStrength: number;
+  /** 0 = hard terminator … 1 = very soft wrapped light */
+  lightSoft: number;
+  lightAmbient: number;
+  /** strength of the glossy highlight on folds */
+  shine: number;
+  /** 0 = broad sheen … 1 = pin-point */
+  gloss: number;
+  lightColor: string;
+  /* shadows */
+  shadow: boolean;
+  shadowOpacity: number;
+  /** softness of the shadow edge, % of the canvas width */
+  shadowBlur: number;
+  /** how far a shadow reaches, % of the canvas width */
+  shadowSpread: number;
+  /** shadows follow the light above; off uses shadowAngle */
+  shadowFollow: boolean;
+  shadowAngle: number;
+  /** light elevation used for the shadows, degrees: low = long shadows */
+  shadowElev: number;
+  shadowColor: string;
+  /* ambient occlusion */
+  ao: boolean;
+  aoStrength: number;
+  /** reach of the contact darkening, % of the canvas width */
+  aoRadius: number;
+  /* back of the sheet */
+  backMode: BackMode;
+  backDarken: number;
+  backColor: string;
+  /** how much of the front colour a custom back keeps */
+  backKeep: number;
+  backOpacity: number;
+  backShine: number;
+  debug: DepthDebug;
+}
+
+export const DEFAULT_FOLD: Readonly<Omit<NetFold, 'id' | 'path'>> = Object.freeze({
+  enabled: true, kind: 'mountain', curve: 0, direction: 0, position: 0, strength: 0.8, width: 14, depth: 4, softness: 0.55, falloff: 1, asymmetry: 0, taper: 0, wobble: 0,
+});
+export const DEFAULT_FOLD_PATH: readonly Vec2[] = Object.freeze([{ x: 15, y: 80 }, { x: 85, y: 20 }]);
+
+export const DEFAULT_DEPTH: Readonly<Omit<NetDepth, 'folds'>> = Object.freeze({
+  on: true, auto: true, autoDepth: 3.2, autoSide: 'front', autoSoft: 3.5, manualGain: 1,
+  lit: true, lightAngle: 235, lightElev: 48, lightStrength: 0.55, lightSoft: 0.6, lightAmbient: 0.45, shine: 0.18, gloss: 0.5, lightColor: '#ffffff',
+  shadow: true, shadowOpacity: 0.3, shadowBlur: 1.8, shadowSpread: 7, shadowFollow: true, shadowAngle: 235, shadowElev: 38, shadowColor: '#150a38',
+  ao: true, aoStrength: 0.3, aoRadius: 3.2,
+  backMode: 'darken', backDarken: 0.16, backColor: '#8fa2ff', backKeep: 0.4, backOpacity: 1, backShine: 1,
+  debug: 'off',
+});
+/** The fold & depth settings of a mesh with every default filled in. */
+export const depthOf = (net: Pick<NetMesh, 'depth'>): NetDepth => ({ ...DEFAULT_DEPTH, ...net.depth, folds: net.depth?.folds ?? [] } as NetDepth);
+/** True when the mesh asks for something the depth engine does (it is on unless switched off). */
+export const hasDepthEngine = (net: Pick<NetMesh, 'depth'>): boolean => net.depth?.on !== false;
+
 export interface NetMesh {
   v: 1;
   /** id counter (stable, deterministic ids) */
@@ -317,6 +452,8 @@ export interface NetMesh {
   fx?: Partial<NetFx>;
   /** the 3D surface layer over the colour; absent = none */
   relief?: Partial<NetRelief>;
+  /** folds, depth, light, shadows and the back of the sheet; absent = defaults (automatic depth where the sheet turns over) */
+  depth?: Partial<NetDepth>;
   /** solid colour under the mesh; '' = transparent */
   base: string;
   seed: number;

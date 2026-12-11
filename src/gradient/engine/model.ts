@@ -106,7 +106,9 @@ export const DEFAULT_TEXT: TextLayerData = {
 };
 
 export type AnimProp = 'x' | 'y' | 'scale' | 'rotate' | 'opacity' | 'angle' | 'hue' | 'stopPos' | 'stopColor' | 'meshX' | 'meshY'
-  | 'netNodeX' | 'netNodeY' | 'netSoftness' | 'netSpread' | 'netDominance' | 'netStretch' | 'netBoundary';
+  | 'netNodeX' | 'netNodeY' | 'netSoftness' | 'netSpread' | 'netDominance' | 'netStretch' | 'netBoundary'
+  /** grid mesh fold & depth: fold tracks target a fold by `stopId`; the light and shadow tracks belong to the whole mesh */
+  | 'foldStrength' | 'foldPosition' | 'foldDirection' | 'foldWidth' | 'foldDepth' | 'foldCurve' | 'lightAngle' | 'shadowOpacity';
 /** `stopId` doubles as the mesh-point id for meshX / meshY tracks. */
 export type AnimDirection = 'normal' | 'reverse' | 'alternate' | 'alternate-reverse';
 export interface AnimTrack { id: string; prop: AnimProp; from: number | string; to: number | string; stopId?: string; duration?: number; direction?: AnimDirection }

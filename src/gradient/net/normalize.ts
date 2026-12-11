@@ -2,8 +2,8 @@ import { FIELD_SPACES } from '../engine/colorScience';
 import { parseColor } from '../engine/color';
 import { clamp, r3 } from './geometry';
 import {
-  DEFAULT_NET_COLOR, DEFAULT_NET_FX, DEFAULT_RELIEF, DEFAULT_SURFACE, DEFORM_COMPOSITIONS, DEFORM_KINDS, HANDLE_DIRS, HANDLE_MODES, HUE_PATHS, NET_FALLOFFS, NODE_FX_KEYS, RELIEF_PATTERNS, RELIEF_PROFILES, cellKey, nodeKey,
-  type DeformComposition, type HandleDir, type NetCell, type NetColor, type NetDeform, type NetEdgeSettings, type NetEffect, type NetFx, type NetGrade, type NetMesh, type NetNode, type NetRegion, type NetRelief, type NetReliefImage, type NetSurface, type NodeFx, type Vec2,
+  BACK_MODES, DEFAULT_FOLD, DEFAULT_NET_COLOR, DEFAULT_NET_FX, DEFAULT_DEPTH, DEFAULT_RELIEF, DEPTH_DEBUG, FOLD_KINDS, DEFAULT_SURFACE, DEFORM_COMPOSITIONS, DEFORM_KINDS, HANDLE_DIRS, HANDLE_MODES, HUE_PATHS, NET_FALLOFFS, NODE_FX_KEYS, RELIEF_PATTERNS, RELIEF_PROFILES, cellKey, nodeKey,
+  type DeformComposition, type HandleDir, type NetCell, type NetColor, type NetDeform, type NetDepth, type NetFold, type NetEdgeSettings, type NetEffect, type NetFx, type NetGrade, type NetMesh, type NetNode, type NetRegion, type NetRelief, type NetReliefImage, type NetSurface, type NodeFx, type Vec2,
 } from './types';
 
 /* Validation / repair for net meshes loaded from a project file, a preset or the clipboard.
@@ -118,6 +118,63 @@ export function normalizeRelief(raw: unknown): Partial<NetRelief> | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
+/* ═══════════ Fold & depth ═══════════ */
+export const DEPTH_RANGES = {
+  autoDepth: [0, 25], autoSoft: [0, 25], manualGain: [0, 3],
+  lightAngle: [-360, 720], lightElev: [5, 89], lightStrength: [0, 2], lightSoft: [0, 1], lightAmbient: [0, 1], shine: [0, 1.5], gloss: [0, 1],
+  shadowOpacity: [0, 1], shadowBlur: [0, 12], shadowSpread: [0, 40], shadowAngle: [-360, 720], shadowElev: [5, 85],
+  aoStrength: [0, 1], aoRadius: [0.2, 20], backDarken: [0, 0.9], backKeep: [0, 1], backOpacity: [0, 1], backShine: [0, 2],
+} as const satisfies Record<string, readonly [number, number]>;
+export type DepthNumberKey = keyof typeof DEPTH_RANGES;
+export const FOLD_RANGES = {
+  curve: [-1, 1], direction: [-360, 360], position: [-100, 100], strength: [0, 1], width: [0.5, 60], depth: [0, 30],
+  softness: [0, 1], falloff: [0.4, 3], asymmetry: [-0.9, 0.9], taper: [0, 1], wobble: [0, 1],
+} as const satisfies Record<string, readonly [number, number]>;
+export type FoldNumberKey = keyof typeof FOLD_RANGES;
+export const MAX_FOLDS = 12;
+export const NODE_DEPTH_RANGE = [-30, 30] as const;
+
+/** One fold: every field present and in range. `net` supplies ids for folds that arrive without one. */
+export function normalizeFold(raw: unknown, net: NetMesh): NetFold | null {
+  const r = obj(raw), path: Vec2[] = [];
+  if (Array.isArray(r.path)) for (const p of r.path.slice(0, 4)) { const o = obj(p); path.push({ x: r3(num(o.x, -100, 200, 50)), y: r3(num(o.y, -100, 200, 50)) }); }
+  if (path.length < 2) return null;
+  const fold: NetFold = {
+    id: typeof r.id === 'string' && r.id ? r.id.slice(0, 16) : nextId(net, 'f'), enabled: r.enabled !== false, kind: pick(r.kind, FOLD_KINDS, DEFAULT_FOLD.kind), path,
+    curve: 0, direction: 0, position: 0, strength: 0, width: 0, depth: 0, softness: 0, falloff: 1, asymmetry: 0, taper: 0, wobble: 0,
+  };
+  for (const k of Object.keys(FOLD_RANGES) as FoldNumberKey[]) { const [lo, hi] = FOLD_RANGES[k]; fold[k] = Math.round(num(r[k], lo, hi, DEFAULT_FOLD[k]) * 1000) / 1000; }
+  if (typeof r.name === 'string' && r.name.trim()) fold.name = r.name.trim().slice(0, 40);
+  return fold;
+}
+
+/** The fold & depth settings. Only values that differ from the defaults are kept; nothing but defaults returns undefined. */
+export function normalizeDepth(raw: unknown, net: NetMesh): Partial<NetDepth> | undefined {
+  const r = obj(raw), d = DEFAULT_DEPTH, out: Partial<NetDepth> = {};
+  for (const k of ['on', 'auto', 'lit', 'shadow', 'shadowFollow', 'ao'] as const) if (typeof r[k] === 'boolean' && r[k] !== d[k]) out[k] = r[k] as boolean;
+  const side = r.autoSide === 'back' ? 'back' : 'front'; if (side !== d.autoSide) out.autoSide = side;
+  const back = pick(r.backMode, BACK_MODES, d.backMode); if (back !== d.backMode) out.backMode = back;
+  const debug = pick(r.debug, DEPTH_DEBUG, d.debug); if (debug !== d.debug) out.debug = debug;
+  for (const k of ['lightColor', 'shadowColor', 'backColor'] as const) { const v = hexOf(r[k], d[k]); if (v.toLowerCase() !== d[k].toLowerCase()) out[k] = v; }
+  for (const k of Object.keys(DEPTH_RANGES) as DepthNumberKey[]) {
+    if (r[k] === undefined) continue;
+    const [lo, hi] = DEPTH_RANGES[k], v = Math.round(num(r[k], lo, hi, d[k]) * 1000) / 1000;
+    if (Math.abs(v - d[k]) > 1e-9) out[k] = v;
+  }
+  if (Array.isArray(r.folds)) {
+    const folds: NetFold[] = [], seen = new Set<string>();
+    for (const f of r.folds.slice(0, MAX_FOLDS)) {
+      const fold = normalizeFold(f, net);
+      if (!fold) continue;
+      while (seen.has(fold.id)) fold.id = nextId(net, 'f');
+      seen.add(fold.id); folds.push(fold);
+    }
+    bumpSeq(net, folds.map(f => f.id));
+    if (folds.length) out.folds = folds;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 function normalizeNode(raw: unknown, fb: { x: number; y: number; color: string }): NetNode | null {
   const r = obj(raw);
   if (!Object.keys(r).length) return null;
@@ -140,6 +197,7 @@ function normalizeNode(raw: unknown, fb: { x: number; y: number; color: string }
   if (r.customFalloff !== undefined) node.customFalloff = num(r.customFalloff, 0.25, 4, 1);
   if (r.boundarySharpness !== undefined) node.boundarySharpness = num(r.boundarySharpness, 0, 1, 0.5);
   if (r.stretch !== undefined) node.stretch = num(r.stretch, 0, 2, 1);
+  if (r.depth !== undefined) { const z = Math.round(num(r.depth, NODE_DEPTH_RANGE[0], NODE_DEPTH_RANGE[1], 0) * 1000) / 1000; if (z !== 0) node.depth = z; }
   const fx = normalizeNodeFx(r.fx);
   if (fx) node.fx = fx;
   if (typeof r.locked === 'boolean') node.locked = r.locked;
@@ -206,6 +264,8 @@ export function normalizeNet(raw: unknown): NetMesh | null {
   if (look) net.fx = look;
   const relief = normalizeRelief(r.relief);
   if (relief) net.relief = relief;
+  const depth = normalizeDepth(r.depth, net);
+  if (depth) net.depth = depth;
   const nr = rows.length, nc = cols.length;
   let present = 0;
   rows.forEach((rid, ri) => cols.forEach((cid, ci) => {
@@ -224,13 +284,6 @@ export function normalizeNet(raw: unknown): NetMesh | null {
       if (a) { color = a.color; break; }
     }
     net.nodes[key] = defaultNode(r3((ci / (nc - 1)) * 100), r3((ri / (nr - 1)) * 100), color);
-  }));
-  // New meshes lock their border nodes by default. Older projects did not store that
-  // intent, so keep backward compatibility by locking any border node whose
-  // explicit lock state is absent. An explicit false can still unlock it.
-  rows.forEach((rid, ri) => cols.forEach((cid, ci) => {
-    const node = net.nodes[nodeKey(rid, cid)];
-    if ((ri === 0 || ri === rows.length - 1 || ci === 0 || ci === cols.length - 1) && node.locked === undefined) node.locked = true;
   }));
   bumpSeq(net, [...rows, ...cols]);
 

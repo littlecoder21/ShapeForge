@@ -1,9 +1,10 @@
 import { NumField, Section, Seg, Switch } from '../../../shared/controls';
-import { ALIGN_MODES, moveNodes, patchNodes, selectionBounds, transformNodes } from '../../net/edit';
+import { ALIGN_MODES, moveNodes, outerNodesFixed, patchNodes, selectionBounds, setOuterNodesFixed, transformNodes } from '../../net/edit';
 import { fxAmount, setNodeFx, similarNodes } from '../../net/fx';
 import { shaderMotionEnabled } from '../../net/animation';
 import { handleHasEdge, indexOfKey, resolveGrid } from '../../net/grid';
 import { dragHandle, setHandleEnabled } from '../../net/handles';
+import { NET_LIMITS } from '../../net/normalize';
 import { HANDLE_DIRS, HANDLE_LABEL, HANDLE_MODES, HANDLE_MODE_INFO, NET_FALLOFF_INFO, NET_FALLOFFS, NODE_FX_INFO, panelFxKeys } from '../../net/types';
 import { ColorInput, Empty } from '../ui';
 import { Btn, Num, Pick, Row, useNetPanel } from './netHooks';
@@ -48,6 +49,24 @@ export default function NetNodePanel() {
       <Row>
         <Btn onClick={() => actions.selectRow(a.r)}>Select row</Btn><Btn onClick={() => actions.selectCol(a.c)}>Select column</Btn>
       </Row>
+    </Section>
+
+    <Section title="Boundary" hint={outerNodesFixed(net) ? 'fixed' : 'unlocked'}>
+      <Switch
+        label="Fix edge / outer nodes"
+        checked={outerNodesFixed(net)}
+        onChange={v => edit(n => setOuterNodesFixed(n, v))}
+        testId="ns-node-fixed-outer"
+      />
+      <p className="hint">Keeps the outside edge stationary during animation and deformation. Turn this off to unlock border nodes.</p>
+    </Section>
+
+    <Section title="Mesh lines" hint={`row ${a.r + 1} · column ${a.c + 1}`} open={false}>
+      <Row>
+        <Btn onClick={() => actions.deleteLine('row', a.r)} testId="ns-node-del-row">Delete row</Btn>
+        <Btn onClick={() => actions.deleteLine('col', a.c)} testId="ns-node-del-col">Delete column</Btn>
+      </Row>
+      <p className="hint">Deletes the selected node’s row or column. The mesh needs at least {NET_LIMITS.minLines} rows and columns.</p>
     </Section>
 
     <Section title="Handles" hint={HANDLE_MODE_INFO[node.mode].label}>

@@ -3,6 +3,8 @@ import { Section, Seg, Switch, ValueControl } from '../../shared/controls';
 import { hexToHsl, hslToHex } from '../engine/color';
 import { uid, type AnimProp, type AnimTrack, type GradientLayer, type LayerAnimation } from '../engine/model';
 import { mulberry } from '../engine/rng';
+import { DEPTH_GLOBAL_PROPS, FOLD_PROPS } from '../net/animation';
+import { depthOf } from '../net/types';
 import { useStore } from '../engine/store';
 import { ColorInput, Empty, useStudio } from './ui';
 
@@ -17,7 +19,12 @@ const PROPS: { id: AnimProp; label: string; min: number; max: number; step: numb
   { id: 'netSoftness', label: 'Node softness', min: 0, max: 100, step: 1, unit: '%' }, { id: 'netSpread', label: 'Node spread', min: 0, max: 200, step: 1, unit: '%' },
   { id: 'netDominance', label: 'Node dominance', min: 0.25, max: 4, step: 0.05, unit: '' }, { id: 'netStretch', label: 'Node stretch', min: 0, max: 200, step: 1, unit: '%' },
   { id: 'netBoundary', label: 'Node boundary', min: 0, max: 100, step: 1, unit: '%' },
+  { id: 'foldStrength', label: 'Fold strength', min: 0, max: 100, step: 1, unit: '%' }, { id: 'foldPosition', label: 'Fold position', min: -100, max: 100, step: 0.5, unit: '%' },
+  { id: 'foldDirection', label: 'Fold direction', min: -360, max: 360, step: 1, unit: '°' }, { id: 'foldWidth', label: 'Fold width', min: 0.5, max: 60, step: 0.1, unit: '%' },
+  { id: 'foldDepth', label: 'Fold depth', min: 0, max: 30, step: 0.1, unit: '%' }, { id: 'foldCurve', label: 'Fold curvature', min: -100, max: 100, step: 1, unit: '%' },
+  { id: 'lightAngle', label: 'Light direction', min: 0, max: 360, step: 1, unit: '°' }, { id: 'shadowOpacity', label: 'Shadow strength', min: 0, max: 100, step: 1, unit: '%' },
 ];
+const foldIds = (layer: GradientLayer) => (layer.net?.depth?.folds ?? []).map(f => f.id);
 const EASINGS = ['linear', 'ease', 'ease-in', 'ease-out', 'ease-in-out', 'cubic-bezier(0.4, 0, 0.2, 1)', 'cubic-bezier(0.65, 0, 0.35, 1)'];
 
 function defaults(layer: GradientLayer, prop: AnimProp, stopId?: string): Pick<AnimTrack, 'from' | 'to'> {
@@ -36,6 +43,19 @@ function defaults(layer: GradientLayer, prop: AnimProp, stopId?: string): Pick<A
     case 'netDominance': { const q = layer.net?.nodes[stopId ?? '']; return { from: q?.dominance ?? 1, to: 1.5 }; }
     case 'netStretch': { const q = layer.net?.nodes[stopId ?? '']; return { from: (q?.stretch ?? 1) * 100, to: 150 }; }
     case 'netBoundary': { const q = layer.net?.nodes[stopId ?? '']; return { from: (q?.boundarySharpness ?? 0.5) * 100, to: 100 }; }
+    case 'foldStrength': case 'foldPosition': case 'foldDirection': case 'foldWidth': case 'foldDepth': case 'foldCurve': {
+      const f = layer.net?.depth?.folds?.find(x => x.id === stopId);
+      switch (prop) {
+        case 'foldStrength': return { from: Math.round((f?.strength ?? 0.8) * 100), to: 0 };
+        case 'foldPosition': return { from: f?.position ?? 0, to: (f?.position ?? 0) + 12 };
+        case 'foldDirection': return { from: f?.direction ?? 0, to: (f?.direction ?? 0) + 25 };
+        case 'foldWidth': return { from: f?.width ?? 14, to: (f?.width ?? 14) * 1.6 };
+        case 'foldDepth': return { from: f?.depth ?? 4, to: (f?.depth ?? 4) * 1.8 };
+        default: return { from: Math.round((f?.curve ?? 0) * 100), to: 40 };
+      }
+    }
+    case 'lightAngle': { const d = depthOf(layer.net ?? { depth: undefined }); return { from: d.lightAngle % 360, to: (d.lightAngle + 90) % 360 }; }
+    case 'shadowOpacity': { const d = depthOf(layer.net ?? { depth: undefined }); return { from: Math.round(d.shadowOpacity * 100), to: Math.round(d.shadowOpacity * 40) }; }
     case 'stopPos': { const s = layer.stops.find(x => x.id === stopId); return { from: s?.pos ?? 0, to: Math.min(100, (s?.pos ?? 0) + 20) }; }
     default: { const s = layer.stops.find(x => x.id === stopId), h = hexToHsl(s?.color ?? '#7c5cff'); return { from: s?.color ?? '#7c5cff', to: hslToHex(h.h + 70, h.s, h.l) }; }
   }
@@ -55,6 +75,7 @@ export default function AnimationPanel({ layerId }: { layerId: string }) {
   const addTrack = (prop: AnimProp) => {
     const stopId = prop === 'stopPos' || prop === 'stopColor' ? layer.stops[0]?.id
       : prop === 'meshX' || prop === 'meshY' ? layer.mesh.points[0]?.id
+      : FOLD_PROPS.has(prop) ? foldIds(layer)[0]
       : prop.startsWith('net') ? (layer.net ? (prop === 'netNodeX' || prop === 'netNodeY'
           ? Object.keys(layer.net.nodes).find(id => !layer.net?.nodes[id].locked) ?? Object.keys(layer.net.nodes)[0]
           : Object.keys(layer.net.nodes)[0]) : undefined)
@@ -66,6 +87,8 @@ export default function AnimationPanel({ layerId }: { layerId: string }) {
   const stopKind = layer.type === 'linear' || layer.type === 'radial' || layer.type === 'conic';
   const avail = PROPS.filter(p => {
     if (layer.type === 'noise') return ['x', 'y', 'opacity'].includes(p.id);
+    if (layer.net && FOLD_PROPS.has(p.id)) return foldIds(layer).length > 0;
+    if (layer.net && DEPTH_GLOBAL_PROPS.has(p.id)) return true;
     if (layer.net) return p.id.startsWith('net') || ['x', 'y', 'scale', 'rotate', 'opacity', 'hue'].includes(p.id);
     if (layer.type === 'mesh') return layer.net ? p.id.startsWith('net') || ['x', 'y', 'scale', 'rotate', 'opacity'].includes(p.id) : !['angle', 'stopPos', 'stopColor'].includes(p.id);
     if (layer.type === 'curve') return ['x', 'y', 'rotate', 'scale', 'opacity', 'hue'].includes(p.id);
@@ -126,6 +149,7 @@ export default function AnimationPanel({ layerId }: { layerId: string }) {
             <button type="button" className="icon-btn" aria-label={`Remove ${def.label} track`} onClick={() => setAnim({ tracks: a.tracks.filter(x => x.id !== tr.id) })}><Trash2 /></button></div>
           {isPt && <select className="generate-select" value={tr.stopId} aria-label="Mesh point" onChange={e => setTrack(tr.id, { stopId: e.target.value, ...defaults(layer, tr.prop, e.target.value) })}>{layer.mesh.points.map((q, i) => <option key={q.id} value={q.id}>Point {i + 1} · {q.color}</option>)}</select>}
           {isNetNode && layer.net && <select className="generate-select" value={tr.stopId} aria-label="Net node" onChange={e => setTrack(tr.id, { stopId: e.target.value, ...defaults(layer, tr.prop, e.target.value) })}>{Object.entries(layer.net.nodes).filter(([id, q]) => (tr.prop !== 'netNodeX' && tr.prop !== 'netNodeY') || !q.locked).map(([id, q], i) => <option key={id} value={id}>Node {i + 1} · {q.color}</option>)}</select>}
+          {FOLD_PROPS.has(tr.prop) && layer.net && <select className="generate-select" value={tr.stopId} aria-label="Fold" onChange={e => setTrack(tr.id, { stopId: e.target.value, ...defaults(layer, tr.prop, e.target.value) })}>{(layer.net.depth?.folds ?? []).map((f, i) => <option key={f.id} value={f.id}>{f.name ?? `Fold ${i + 1}`}</option>)}</select>}
           {isStop && <select className="generate-select" value={tr.stopId} aria-label="Stop" onChange={e => setTrack(tr.id, { stopId: e.target.value, ...defaults(layer, tr.prop, e.target.value) })}>{layer.stops.map((s, i) => <option key={s.id} value={s.id}>Stop {i + 1} · {s.color} · {s.pos}%</option>)}</select>}
           {tr.prop === 'stopColor' ? <>
             <div className="field-label">From</div><ColorInput color={String(tr.from)} alpha={1} showAlpha={false} onChange={c => setTrack(tr.id, { from: c }, `tr-${tr.id}f`)} label="From colour" />

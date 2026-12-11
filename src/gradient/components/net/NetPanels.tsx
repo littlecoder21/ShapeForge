@@ -18,6 +18,7 @@ import NetDeformPanel from './NetDeformPanel';
 import NetFxPanel from './NetFxPanel';
 import NetNodePanel from './NetNodePanel';
 import NetPresetPanel from './NetPresetPanel';
+import NetDepthPanel from './NetDepthPanel';
 import NetSurfacePanel from './NetSurfacePanel';
 import NetRegionPanel from './NetRegionPanel';
 
@@ -32,7 +33,7 @@ export function NetTabBar({ cls, onPick, extra, dim = false }: { cls: string; on
   </div>;
 }
 
-const NEEDS_MESH: NetTab[] = ['mesh', 'node', 'color', 'surface', 'regions', 'deform', 'animation', 'fx', 'shader'];
+const NEEDS_MESH: NetTab[] = ['mesh', 'node', 'color', 'surface', 'depth', 'regions', 'deform', 'animation', 'fx', 'shader'];
 
 export function NetBody() {
   const p = useNetPanel();
@@ -51,6 +52,7 @@ export function NetBody() {
     {net && st.tab === 'node' && <NetNodePanel />}
     {net && st.tab === 'color' && <NetColorPanel />}
     {net && st.tab === 'surface' && <NetSurfacePanel />}
+    {net && st.tab === 'depth' && <NetDepthPanel />}
     {net && st.tab === 'regions' && <NetRegionPanel />}
     {net && st.tab === 'deform' && <NetDeformPanel />}
     {net && st.tab === 'animation' && <AnimationTab layerId={p.layerId!} net={net} />}

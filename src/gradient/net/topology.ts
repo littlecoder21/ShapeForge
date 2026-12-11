@@ -65,7 +65,6 @@ export function createNet(o: CreateOpts): NetMesh {
     const col = typeof o.colors === 'function' ? o.colors(r, c, nr, nc) : (list as readonly string[])[(r * nc + c) % list.length];
     const node = defaultNode(r3(-m + ((100 + 2 * m) * c) / (nc - 1)), r3(-m + ((100 + 2 * m) * r) / (nr - 1)), col);
     node.mode = o.mode ?? 'auto';
-    if (r === 0 || r === nr - 1 || c === 0 || c === nc - 1) node.locked = true;
     net.nodes[nodeKey(net.rows[r], net.cols[c])] = node;
   }
   return net;

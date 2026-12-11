@@ -155,8 +155,7 @@ export const hasNodeFx = (net: NetMesh): boolean => Object.values(net.nodes).som
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 
 /** Sets effect amounts on nodes; an amount of 0 removes it. Locked nodes are skipped, like every other group edit, except for the surface
- *  amount: it is a mask over the picture rather than an edit of the node, and the outer nodes are locked by default, so skipping them
- *  would leave a plain frame around the surface. */
+ *  amount: it is a mask over the picture rather than an edit of the node, so skipping fixed nodes would leave a plain frame around the surface. */
 export function setNodeFx(net: NetMesh, keys: Iterable<string>, patch: NodeFx): NetMesh {
   const n = cloneNet(net);
   for (const k of keys) {

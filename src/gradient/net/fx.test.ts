@@ -19,7 +19,7 @@ import { cellKey, type NetMesh } from './types';
 
 const F = { w: 600, h: 400 };
 /** a regular net in which every node has the colour `color(r, c)` */
-/** every node free: the outer nodes of a new mesh are fixed by default, and group edits skip fixed nodes */
+/** every node free: group edits skip fixed nodes */
 const free = (net: NetMesh): NetMesh => { for (const node of Object.values(net.nodes)) delete node.locked; return net; };
 const plain = (rows: number, cols: number, color: (r: number, c: number) => string = () => '#7a8fa6'): NetMesh => free(createNet({ rows, cols, colors: (r, c) => color(r, c) }));
 const allKeys = (net: NetMesh) => Object.keys(net.nodes);

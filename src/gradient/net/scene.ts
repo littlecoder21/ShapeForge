@@ -1,6 +1,7 @@
 import { hexToUnit, type Vec3 } from '../engine/colorScience';
 import { CH, buildColorField, gradeOf, gradeRgb, isIdentityGrade, type Grade } from './color';
 import { compileDeform, displace, type Compiled } from './deform';
+import { applyDepth, type SceneDepth } from './depth';
 import { cubicAt, cubicLength, type Cubic } from './geometry';
 import { effectLook, shapeAmount } from './fx';
 import { resolveGrid } from './grid';
@@ -41,6 +42,8 @@ export interface CellMesh {
   col: Float32Array;
   /** Shader-motion influence at each vertex, interpolated from the four nodes of the cell. */
   motion?: Float32Array;
+  /** fold & depth data per vertex (DEP floats each, see depth.ts): height in px, visible normal x / y, back-ness, fold influence. Absent when the scene has no depth. */
+  dep?: Float32Array;
   minX: number; minY: number; maxX: number; maxY: number;
 }
 
@@ -61,6 +64,8 @@ export interface Scene {
   look: SceneLook;
   /** the 3D surface layer to lay over the finished colour picture; null = none */
   relief: ResolvedRelief | null;
+  /** the fold & depth engine's result; null = cells are painted in grid order (no folds, nothing turned over, or switched off) */
+  depth: SceneDepth | null;
 }
 
 const h00 = (t: number) => (2 * t - 3) * t * t + 1;
@@ -155,8 +160,7 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
           const v = k / nvi, fv0 = h00(v), fv1 = h01(v);
           for (let q = 0; q <= nuj; q++) {
             const o = (k * cstride + q) * 2, x = xy[o], y = xy[o + 1];
-            // Edge / outer nodes are fixed by default. Deformations operate on
-            // tessellated interior points, never by moving the mesh boundary.
+            // Deformations operate on tessellated interior points, not the mesh boundary.
             if (k === 0 || k === nvi || q === 0 || q === nuj) continue;
             const mode = c.d.composition ?? 'sequential';
             const inputX = mode === 'sequential' ? x : sourceXY?.[o] ?? x;
@@ -220,9 +224,11 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
     stats.quads += nuj * nvi; stats.vertices += count;
     cells.push({ key, i, j, nu: nuj, nv: nvi, xy, col, ...(motion ? { motion } : {}), minX, minY, maxX, maxY });
   }
+  // fold & depth: heights, normals and facing for every vertex, and the light that follows from them (null when there is nothing to do)
+  const depth = opts.animationMask ? null : applyDepth(net, cells, stride, w, h, nr, nc);
   return {
     w, h, cells, base: net.base ? hexToUnit(net.base) : null, seed: net.seed, dither: net.color.dither, stats, grain: net.color.grain, stride,
     look: { grainPx: look.grainPx, softenSigma: sI >= 0 ? look.softenSigma : 0, glowSigma: lI >= 0 ? look.glowSigma : 0 },
-    relief,
+    relief, depth,
   };
 }
