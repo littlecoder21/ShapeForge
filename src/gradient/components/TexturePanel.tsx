@@ -6,6 +6,9 @@ import { FALLOFF_OPTIONS, type ControlGroup } from '../engine/textureControls';
 import { TEXTURES, resolveTextureId, textureDataUri, textureSupport, type ResolvedControl } from '../engine/textures';
 import { useStore } from '../engine/store';
 import { ColorInput, Empty, useStudio } from './ui';
+import { setNodeFx } from '../net/fx';
+import { netFxOf } from '../net/types';
+import { useNetUi, useNetUiState } from './net/netUi';
 
 const FAMILIES = ['all', ...new Set(TEXTURES.map(texture => texture.family))] as const;
 type FamilyFilter = (typeof FAMILIES)[number];
@@ -102,6 +105,8 @@ const ADVANCED_SECTIONS: { group: ControlGroup; title: string; hint: string }[] 
 
 export default function TexturePanel({ layerId }: { layerId: string }) {
   const { store, announce } = useStudio();
+  const netUi = useNetUi();
+  const selectedNodes = useNetUiState(netUi, state => state.nodes);
   const layer = useStore(store, s => s.project.layers.find(l => l.id === layerId) ?? null);
   const [family, setFamily] = useState<FamilyFilter>('all');
   const [query, setQuery] = useState('');
@@ -116,6 +121,24 @@ export default function TexturePanel({ layerId }: { layerId: string }) {
     texture: { ...DEFAULT_TEXTURE, ...l.texture, ...patch },
   }), { coalesce: key });
   const choose = (pattern: string, label: string) => {
+    if (layer.net) {
+      const scoped = netFxOf(layer.net).scope === 'nodes';
+      const targets = [...selectedNodes].filter(key => layer.net!.nodes[key] && !layer.net!.nodes[key].locked);
+      const hasNodeTexture = Object.values(layer.net.nodes).some(node => (node.fx?.texture ?? 0) > 0);
+      store.updateLayer(layerId, current => ({
+        ...current,
+        texture: { ...DEFAULT_TEXTURE, ...current.texture, pattern, enabled: true },
+        ...(scoped && targets.length && current.net ? { net: setNodeFx(current.net, targets, { texture: 1 }) } : {}),
+      }));
+      announce(scoped
+        ? targets.length
+          ? `Applied ${label} texture to ${targets.length} selected node${targets.length === 1 ? '' : 's'}`
+          : hasNodeTexture
+            ? `Changed the mesh texture to ${label}`
+            : `${label} selected. Select a node and set its Texture amount to show it.`
+        : `Applied ${label} texture to ${layer.name}`);
+      return;
+    }
     const textureLayer = newLayer('linear', {
       name: `${label} Texture`,
       stops: [stop('#ffffff', 0, 0), stop('#ffffff', 100, 0)],
@@ -164,9 +187,14 @@ export default function TexturePanel({ layerId }: { layerId: string }) {
     .map(section => ({ ...section, controls: support.controls.filter(item => item.control.tier === 'advanced' && item.control.group === section.group) }))
     .filter(section => section.controls.length);
   const noteStyle = { margin: '6px 2px 0', fontSize: 11, lineHeight: 1.45, opacity: 0.7 } as const;
+  const libraryHint = layer.net
+    ? netFxOf(layer.net).scope === 'nodes'
+      ? selectedNodes.size ? 'click a card to apply it to selected nodes' : 'select a node to apply texture by node'
+      : 'click a card to apply it to this grid mesh'
+    : 'click a card to add as a layer';
 
   return <div data-testid="texture-panel">
-    <Section title="Texture library" hint={`${TEXTURES.length} patterns · click a card to add as a layer`}>
+    <Section title="Texture library" hint={`${TEXTURES.length} patterns · ${libraryHint}`}>
       <label className="gs-search">
         <Search aria-hidden="true" />
         <input aria-label="Search textures" placeholder="Search textures" value={query} onChange={e => setQuery(e.target.value)} data-testid="texture-search" />
@@ -187,7 +215,11 @@ export default function TexturePanel({ layerId }: { layerId: string }) {
             aria-pressed={selectedId === item.id}
             onClick={() => choose(item.id, item.label)}
             data-testid={`texture-card-${item.id}`}
-            title={`Add ${item.label} as a layer`}
+            title={layer.net
+              ? netFxOf(layer.net).scope === 'nodes' && selectedNodes.size
+                ? `Apply ${item.label} to selected mesh nodes`
+                : `Apply ${item.label} to ${layer.name}`
+              : `Add ${item.label} as a layer`}
           >
             <span className="gs-texture-thumb" style={{ backgroundImage: thumbnail(item.id) }} aria-hidden="true" />
             <span className="gs-texture-name">{item.label}</span>

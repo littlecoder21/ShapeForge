@@ -9,12 +9,13 @@ import { curveSvgDataUri } from './curve';
 import { BG_ATTRIBUTE, OVERLAY_ATTRIBUTE, backgroundRootCss, overlayRootCss } from './backgroundOutput';
 import { layerMaskPolygon, layerMaskSvgDataUri } from './layerMask';
 import { curveProgress, isShapedTransition, smoothedRamp, stopRgba } from './ramp';
-import { textureDataUri, textureOverlay } from './textures';
+import { textureDataUri, textureLayerDataUri, textureOverlay } from './textures';
 import { textMaskDataUri } from './text';
 import { halftoneBake, usesHalftone } from '../halftone/bridge';
 import { usesNet } from '../net/bridge';
-import { netBakeUri } from '../net/canvas';
+import { netBakeUri, netNodeFxMaskUri } from '../net/canvas';
 import { netCanvasCss, netCanvasHtml, netScript, usesNetCode } from '../net/netExport';
+import { netFxOf } from '../net/types';
 import { rasterizeMeshLayer } from './meshField';
 
 /* ═══════════════════════════ CSS generation ═══════════════════════════
@@ -293,6 +294,9 @@ export function layerCss(layer: GradientLayer, project: GradientProject, o: Laye
   if (bleed > 0) decls.push(`inset: -${r2(bleed * 100, 1)}%`);
   // grid mesh exported as code: the layer holds a <canvas> that the page script paints, so it has no background image of its own
   const netCode = !o.live && usesNetCode(layer, project);
+  const netFx = usesNet(layer) ? netFxOf(layer.net!) : null;
+  const nodeEffects = netFx?.scope === 'nodes';
+  const nodeTexture = netFx?.scope === 'nodes';
   const items = layerImages(layer, project, { cls: key, live: o.live, netCode });
   const meshCtx = layer.type === 'mesh' ? makeCtx(layer, project, { cls: key }) : null;
   if (layer.type === 'mesh' && layer.mesh.base && !layer.text) decls.push(`background-color: ${layer.mesh.base}`);
@@ -324,7 +328,7 @@ export function layerCss(layer: GradientLayer, project: GradientProject, o: Laye
   if (usesMeshField(layer) && layer.solidColor === undefined) decls.push(...meshFieldBackgroundDecls(layer, project.canvas));
   if (layer.opacity < 1) decls.push(`opacity: ${r2(layer.opacity, 3)}`);
   if (layer.blend !== 'normal') decls.push(`mix-blend-mode: ${layer.blend}`);
-  const f = filterCss(layer, key); if (f) decls.push(`filter: ${f}`);
+  const f = nodeEffects ? '' : filterCss(layer, key); if (f) decls.push(`filter: ${f}`);
   const tf = transformCss(layer, s); if (tf) { const org = originCss(layer, s); if (org) decls.push(`transform-origin: ${org}`); decls.push(`transform: ${tf}`); }
   else if (anim && originCss(layer, s)) decls.push(`transform-origin: ${originCss(layer, s)}`);
   if (anim) {
@@ -365,6 +369,11 @@ export function layerCss(layer: GradientLayer, project: GradientProject, o: Laye
     });
     if (points.length) css += `\n\n${points.join('\n\n')}`;
   }
+  if (nodeEffects && activeEffects(layer.effects).length && !texture && !o.live) {
+    const maskScale = 100 / s, edge = o.live ? 512 : 1280;
+    const mask = netNodeFxMaskUri(layer.net!, project.canvas, 'effects', edge);
+    css += `\n\n${o.rootSel} .${cls}::before {\n  content: "";\n  position: absolute;\n  inset: 0;\n  z-index: 1;\n  pointer-events: none;\n  background-image: url("${netBakeUri(layer.net!, project.canvas, edge)}");\n  background-size: ${r2(maskScale)}% ${r2(maskScale)}%;\n  background-position: center;\n  background-repeat: no-repeat;\n  filter: ${filterCss(layer, key)};\n  mask-image: url("${mask}");\n  mask-size: ${r2(maskScale)}% ${r2(maskScale)}%;\n  mask-position: center;\n  mask-repeat: no-repeat;\n  -webkit-mask-image: url("${mask}");\n  -webkit-mask-size: ${r2(maskScale)}% ${r2(maskScale)}%;\n  -webkit-mask-position: center;\n  -webkit-mask-repeat: no-repeat;\n}`;
+  }
   if (layer.text) {
     const text = layer.text;
     const mergeMode = text.mergeStyle === 'color' ? 'multiply'
@@ -390,13 +399,23 @@ export function layerCss(layer: GradientLayer, project: GradientProject, o: Laye
     ];
     css += `\n\n${o.rootSel} .${cls} > .g-text {\n${textDecls.map(value => `  ${value};`).join('\n')}\n}`;
   }
-  if (texture) {
+  if (texture && !(o.live && nodeTexture)) {
     // Shared helper: the tile is axis-aligned at full strength, this rule applies the opacity once, and a rotated texture rotates
     // the whole repeating overlay (oversized so it still covers the layer) — the repeat stays seamless at any angle.
     const maskScale = 100 / (1 + 2 * bleed);
     const maskSize = texture.rotation ? `${r2(maskScale / 3)}% ${r2(maskScale / 3)}%` : `${r2(maskScale)}% ${r2(maskScale)}%`;
-    const mask = layer.text ? `\n  mask-image: ${textMaskDataUri(layer.text, project.canvas.w, project.canvas.h)};\n  mask-size: ${maskSize};\n  mask-position: center;\n  mask-repeat: no-repeat;\n  -webkit-mask-image: ${textMaskDataUri(layer.text, project.canvas.w, project.canvas.h)};\n  -webkit-mask-size: ${maskSize};\n  -webkit-mask-position: center;\n  -webkit-mask-repeat: no-repeat;` : '';
-    css += `\n\n${o.rootSel} .${cls}::after {\n  content: "";\n  position: absolute;\n  inset: ${texture.rotation ? '-100%' : '0'};\n  pointer-events: none;\n  background-image: ${texture.dataUri};\n  background-size: ${r2(texture.size)}px ${r2(texture.size)}px;\n  background-position: ${texture.offsetX}px ${texture.offsetY}px;\n  opacity: ${r2(texture.opacity, 3)};\n  mix-blend-mode: ${texture.blend};${texture.rotation ? `\n  transform: rotate(${r2(texture.rotation)}deg);` : ''}${mask}\n}`;
+    const nodeMaskSize = `${r2(maskScale)}% ${r2(maskScale)}%`;
+    const nodeMask = nodeTexture && usesNet(layer) ? netNodeFxMaskUri(layer.net!, project.canvas, 'texture', o.live ? 512 : 1280) : '';
+    const mask = nodeMask
+      ? `\n  mask-image: url("${nodeMask}");\n  mask-size: ${nodeMaskSize};\n  mask-position: center;\n  mask-repeat: no-repeat;\n  -webkit-mask-image: url("${nodeMask}");\n  -webkit-mask-size: ${nodeMaskSize};\n  -webkit-mask-position: center;\n  -webkit-mask-repeat: no-repeat;`
+      : layer.text ? `\n  mask-image: ${textMaskDataUri(layer.text, project.canvas.w, project.canvas.h)};\n  mask-size: ${maskSize};\n  mask-position: center;\n  mask-repeat: no-repeat;\n  -webkit-mask-image: ${textMaskDataUri(layer.text, project.canvas.w, project.canvas.h)};\n  -webkit-mask-size: ${maskSize};\n  -webkit-mask-position: center;\n  -webkit-mask-repeat: no-repeat;` : '';
+    const textureImage = nodeMask ? `url("${textureLayerDataUri(layer.texture, project.canvas)}")` : texture.dataUri;
+    const textureLayout = nodeMask
+      ? `inset: 0;\n  background-size: ${nodeMaskSize};\n  background-position: center;\n  background-repeat: no-repeat;`
+      : `inset: ${texture.rotation ? '-100%' : '0'};\n  background-size: ${r2(texture.size)}px ${r2(texture.size)}px;\n  background-position: ${texture.offsetX}px ${texture.offsetY}px;`;
+    const textureTransform = !nodeMask && texture.rotation ? `\n  transform: rotate(${r2(texture.rotation)}deg);` : '';
+    if (nodeEffects && activeEffects(layer.effects).length && !o.live) css += `\n\n${o.rootSel} .${cls}::before {\n  content: "";\n  position: absolute;\n  inset: 0;\n  z-index: 1;\n  pointer-events: none;\n  background-image: url("${netBakeUri(layer.net!, project.canvas, o.live ? 512 : 1280)}");\n  background-size: ${maskScale}% ${maskScale}%;\n  background-position: center;\n  background-repeat: no-repeat;\n  filter: ${filterCss(layer, key)};\n  mask-image: url("${netNodeFxMaskUri(layer.net!, project.canvas, 'effects', o.live ? 512 : 1280)}");\n  mask-size: ${maskScale}% ${maskScale}%;\n  mask-position: center;\n  mask-repeat: no-repeat;\n  -webkit-mask-image: url("${netNodeFxMaskUri(layer.net!, project.canvas, 'effects', o.live ? 512 : 1280)}");\n  -webkit-mask-size: ${maskScale}% ${maskScale}%;\n  -webkit-mask-position: center;\n  -webkit-mask-repeat: no-repeat;\n}`;
+    css += `\n\n${o.rootSel} .${cls}::after {\n  content: "";\n  position: absolute;\n  ${textureLayout}\n  pointer-events: none;\n  background-image: ${textureImage};\n  opacity: ${r2(texture.opacity, 3)};\n  mix-blend-mode: ${texture.blend};${textureTransform}${mask}\n}`;
   }
   if (anim) css = `${anim.props ? `${anim.props}\n\n` : ''}${css}\n\n${anim.keyframes}`;
   return css;

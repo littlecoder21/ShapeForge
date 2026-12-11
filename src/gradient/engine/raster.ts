@@ -12,6 +12,7 @@ import { rasterizeMeshLayer, renderMeshField } from './meshField';
 import { drawHalftoneIntoContext, usesHalftone } from '../halftone/bridge';
 import { usesNet } from '../net/bridge';
 import { drawNetIntoContext } from '../net/canvas';
+import { netFxOf } from '../net/types';
 
 /* ═══════════ PNG / canvas renderer ═══════════
  * Draws the same geometry as the CSS output with the 2D canvas API. Each layer is rendered to its own
@@ -235,8 +236,11 @@ async function renderFilteredSvg(project: GradientProject, scale: number): Promi
 }
 
 export async function exportPng(project: GradientProject, scale = 1): Promise<{ blob: Blob; notes: string[] }> {
+  const hasNodeScopedEffects = project.layers.some(layer => layer.visible && usesNet(layer) && netFxOf(layer.net!).scope === 'nodes'
+    && activeEffects(layer.effects).length > 0);
   const needsSvgFilters = project.layers.some(layer => layer.visible && (
     layer.text !== undefined || layer.texture.enabled || activeEffects(layer.effects).some(effect => EFFECTS[effect.type].rasterUnsupported)
+    || (usesNet(layer) && netFxOf(layer.net!).scope === 'nodes' && activeEffects(layer.effects).length > 0)
     || (layer.type === 'mesh' && layer.mesh.points.some(point => activeEffects(point.effects ?? []).some(effect => EFFECTS[effect.type].rasterUnsupported)))
     || (usesHalftone(layer) && !!layer.halftone?.paper.imageData)
   ));
@@ -250,6 +254,10 @@ export async function exportPng(project: GradientProject, scale = 1): Promise<{ 
           .map(layer => `“${layer.name}”: PNG used the SVG fallback, so the smooth mesh field is embedded as a 160 px baked image (smooth, but without film grain)`),
       };
     } catch (error) {
+      if (hasNodeScopedEffects) {
+        const reason = error instanceof Error ? error.message : 'unknown SVG rendering error';
+        throw new Error(`Node-scoped grid mesh effects could not be rasterized: ${reason}`);
+      }
       if (project.layers.some(layer => layer.visible && layer.text)) {
         const reason = error instanceof Error ? error.message : 'unknown SVG rendering error';
         throw new Error(`Text layer PNG rendering failed: ${reason}`);

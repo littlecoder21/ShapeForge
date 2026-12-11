@@ -68,6 +68,16 @@ export function textureTileSvg(texture: TextureData, opacity?: number, options: 
 export const textureDataUri = (texture: TextureData, opacity?: number, options?: TextureRenderOptions) =>
   `url("data:image/svg+xml,${encodeURIComponent(textureTileSvg(texture, opacity, options))}")`;
 
+/** A canvas-sized texture image with rotation baked into its pattern, so a separate node mask stays aligned. */
+export function textureLayerDataUri(texture: TextureData, canvas: { w: number; h: number }): string {
+  const overlay = textureOverlay(texture);
+  const transform = overlay.rotation
+    ? ` patternTransform="translate(${canvas.w / 2} ${canvas.h / 2}) rotate(${overlay.rotation}) translate(${-canvas.w / 2} ${-canvas.h / 2})"`
+    : '';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${canvas.w}" height="${canvas.h}" viewBox="0 0 ${canvas.w} ${canvas.h}"><defs><pattern id="texture" patternUnits="userSpaceOnUse" x="${overlay.offsetX}" y="${overlay.offsetY}" width="${overlay.size}" height="${overlay.size}"${transform}><image href="${overlay.href}" xlink:href="${overlay.href}" width="${overlay.size}" height="${overlay.size}"/></pattern></defs><rect width="${canvas.w}" height="${canvas.h}" fill="url(#texture)"/></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
 export interface TextureOverlay {
   /** `data:image/svg+xml,…` of the axis-aligned tile at full strength (opacity is applied by the overlay itself). */
   href: string;
@@ -79,7 +89,7 @@ export interface TextureOverlay {
   offsetY: number;
   /** 0…1, applied once by the overlay element. */
   opacity: number;
-  blend: string;
+  blend: TextureData['blend'];
   /** Degrees (0 when the texture is not rotated). The overlay is rotated as a whole so the repeat stays seamless. */
   rotation: number;
 }

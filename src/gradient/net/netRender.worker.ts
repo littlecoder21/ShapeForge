@@ -1,6 +1,6 @@
 import { hasLocalEffects } from './effects';
-import { rasterizeAnimationMask, renderNetPixels } from './raster';
-import type { NetMesh } from './types';
+import { rasterizeAnimationMask, rasterizeNodeFxMask, renderNetPixels } from './raster';
+import { netFxOf, type NetMesh } from './types';
 
 interface RenderJob {
   id: number;
@@ -12,6 +12,7 @@ interface RenderJob {
   quality: 'draft' | 'full';
   time: number;
   animationMask: boolean;
+  nodeFxMasks: boolean;
 }
 
 self.onmessage = (event: MessageEvent<RenderJob>) => {
@@ -21,6 +22,9 @@ self.onmessage = (event: MessageEvent<RenderJob>) => {
     const pixels = data.buffer;
     const mask = job.animationMask ? rasterizeAnimationMask(scene) : null;
     const animationMask = mask?.data.buffer;
+    const nodeMasks = job.nodeFxMasks && netFxOf(job.net).scope === 'nodes'
+      ? { effects: rasterizeNodeFxMask(scene, 'effects', 1280), texture: rasterizeNodeFxMask(scene, 'texture', 1280) }
+      : null;
     const sceneForEffects = job.quality === 'full' && hasLocalEffects(job.net) ? scene : undefined;
     if (sceneForEffects) { sceneForEffects.relief = null; for (const cell of sceneForEffects.cells) delete cell.motion; }
     const response = {
@@ -30,10 +34,19 @@ self.onmessage = (event: MessageEvent<RenderJob>) => {
       pixels,
       ...(animationMask ? { animationMask } : {}),
       ...(mask ? { animationMaskW: mask.w, animationMaskH: mask.h } : {}),
+      ...(nodeMasks ? {
+        effectsMask: nodeMasks.effects.data.buffer,
+        effectsMaskW: nodeMasks.effects.w,
+        effectsMaskH: nodeMasks.effects.h,
+        textureMask: nodeMasks.texture.data.buffer,
+        textureMaskW: nodeMasks.texture.w,
+        textureMaskH: nodeMasks.texture.h,
+      } : {}),
       ...(sceneForEffects ? { scene: sceneForEffects } : {}),
     };
     const transfer: Transferable[] = [pixels];
     if (animationMask) transfer.push(animationMask);
+    if (nodeMasks) transfer.push(nodeMasks.effects.data.buffer, nodeMasks.texture.data.buffer);
     if (sceneForEffects) for (const cell of sceneForEffects.cells) transfer.push(cell.xy.buffer, cell.col.buffer);
     self.postMessage(response, { transfer });
   } catch (error) {

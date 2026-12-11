@@ -307,16 +307,35 @@ export function applyDepth(net: NetMesh, cells: CellMesh[], S: number, w: number
     }
   }
 
-  // 6. normals (the visible side of the surface) from the 3D lattice
+  // 6. Area-weighted vertex normals from the same triangles the rasteriser paints.
+  const normalSum = new Float64Array(NV * 3);
+  const addTriangleNormal = (a: number, b: number, c: number) => {
+    const ax = lxy[a * 2], ay = lxy[a * 2 + 1], az = z[a];
+    const ux = lxy[b * 2] - ax, uy = lxy[b * 2 + 1] - ay, uz = z[b] - az;
+    const vx = lxy[c * 2] - ax, vy = lxy[c * 2 + 1] - ay, vz = z[c] - az;
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    if (nz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+    if (nx * nx + ny * ny + nz * nz <= 1e-24) return;
+    let o = a * 3;
+    normalSum[o] += nx; normalSum[o + 1] += ny; normalSum[o + 2] += nz;
+    o = b * 3;
+    normalSum[o] += nx; normalSum[o + 1] += ny; normalSum[o + 2] += nz;
+    o = c * 3;
+    normalSum[o] += nx; normalSum[o + 1] += ny; normalSum[o + 2] += nz;
+  };
+  for (let i = 0; i < ch; i++) for (let j = 0; j < cw; j++) {
+    const cell = cells[i * cw + j];
+    for (let k = 0; k < cell.nv; k++) for (let q = 0; q < cell.nu; q++) {
+      const a = (oy[i] + k) * VX + ox[j] + q, b = a + 1, c = a + VX, d = c + 1;
+      addTriangleNormal(a, b, d);
+      addTriangleNormal(a, d, c);
+    }
+  }
   const nrm = new Float32Array(NV * 2);
   let zMin = Infinity, zMax = -Infinity;
   for (let Y = 0; Y < VY; Y++) for (let X = 0; X < VX; X++) {
-    const v = Y * VX + X, xa = Math.max(X - 1, 0), xb = Math.min(X + 1, GX), ya = Math.max(Y - 1, 0), yb = Math.min(Y + 1, GY);
-    const va = Y * VX + xa, vb = Y * VX + xb, vc = ya * VX + X, vd = yb * VX + X;
-    const ux = lxy[vb * 2] - lxy[va * 2], uy = lxy[vb * 2 + 1] - lxy[va * 2 + 1], uz = z[vb] - z[va];
-    const wx = lxy[vd * 2] - lxy[vc * 2], wy = lxy[vd * 2 + 1] - lxy[vc * 2 + 1], wz = z[vd] - z[vc];
-    const nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx, len = Math.hypot(nx, ny, nz);
-    if (len > 1e-9) { const s = (nz < 0 ? -1 : 1) / len; nrm[v * 2] = nx * s; nrm[v * 2 + 1] = ny * s; }
+    const v = Y * VX + X, nx = normalSum[v * 3], ny = normalSum[v * 3 + 1], nz = normalSum[v * 3 + 2], len = Math.hypot(nx, ny, nz);
+    if (len > 1e-9) { nrm[v * 2] = nx / len; nrm[v * 2 + 1] = ny / len; }
     if (z[v] < zMin) zMin = z[v]; if (z[v] > zMax) zMax = z[v];
   }
 

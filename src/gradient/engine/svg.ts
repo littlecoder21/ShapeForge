@@ -12,7 +12,8 @@ import { IDENTITY, type GradientLayer, type GradientProject } from './model';
 import { textSvgMarkup } from './text';
 import { halftoneSvgParts, usesHalftone } from '../halftone/bridge';
 import { usesNet } from '../net/bridge';
-import { netBakeUri } from '../net/canvas';
+import { netBakeUri, netNodeFxMaskUri } from '../net/canvas';
+import { netFxOf } from '../net/types';
 import { rasterizeMeshLayer } from './meshField';
 
 /* ═══════════ SVG generation ═══════════
@@ -148,10 +149,20 @@ export function layerSvg(layer: GradientLayer, project: GradientProject, id: str
 
   // filters
   const fx = activeEffects(layer.effects), prim = fx.map(e => EFFECTS[e.type].svg(e.params)).join('');
+  const net = usesNet(layer) ? layer.net! : null;
+  const nodeEffects = !!net && netFxOf(net).scope === 'nodes';
+  const nodeTexture = !!net && netFxOf(net).scope === 'nodes';
   let filterAttr = '';
   if (prim) {
     defs.push(`<filter id="${id}-f" x="-25%" y="-25%" width="150%" height="150%" color-interpolation-filters="sRGB">${prim}</filter>`);
-    filterAttr = ` filter="url(#${id}-f)"`;
+    if (!nodeEffects) filterAttr = ` filter="url(#${id}-f)"`;
+  }
+  let nodeFxOverlay = '';
+  if (prim && nodeEffects && net) {
+    const maskId = `${id}-node-effects`, maskUri = netNodeFxMaskUri(net, project.canvas, 'effects');
+    const netUri = netBakeUri(net, project.canvas);
+    defs.push(`<mask id="${maskId}" maskUnits="userSpaceOnUse" mask-type="alpha" x="0" y="0" width="${w}" height="${h}"><image x="0" y="0" width="${w}" height="${h}" href="${maskUri}" xlink:href="${maskUri}"/></mask>`);
+    nodeFxOverlay = `<image x="${r2(-bx)}" y="${r2(-by)}" width="${r2(w + 2 * bx)}" height="${r2(h + 2 * by)}" preserveAspectRatio="none" href="${netUri}" xlink:href="${netUri}" filter="url(#${id}-f)" mask="url(#${maskId})"/>`;
   }
   const m = layerMatrix(layer, project.canvas);
   const tf = isIdentityTransform(layer) ? '' : ` transform="matrix(${m.map(v => r2(v, 5)).join(' ')})"`;
@@ -182,7 +193,14 @@ export function layerSvg(layer: GradientLayer, project: GradientProject, id: str
     const layerW = w + 2 * bx, layerH = h + 2 * by;
     const rotate = ov.rotation ? ` patternTransform="translate(${r2(w / 2)} ${r2(h / 2)}) rotate(${r2(ov.rotation)}) translate(${r2(-1.5 * layerW)} ${r2(-1.5 * layerH)})"` : '';
     defs.push(`<pattern id="${id}-texture" patternUnits="userSpaceOnUse" x="${ov.offsetX}" y="${ov.offsetY}" width="${r2(size)}" height="${r2(size)}"${rotate}><image href="${ov.href}" xlink:href="${ov.href}" width="${r2(size)}" height="${r2(size)}"/></pattern>`);
-    textureOverlay = `<rect x="${r2(-bx)}" y="${r2(-by)}" width="${r2(w + 2 * bx)}" height="${r2(h + 2 * by)}" fill="url(#${id}-texture)" opacity="${r2(ov.opacity, 3)}" style="mix-blend-mode:${ov.blend}"/>`;
+    const maskId = `${id}-node-texture`;
+    let maskAttr = '';
+    if (nodeTexture && net) {
+      const maskUri = netNodeFxMaskUri(net, project.canvas, 'texture');
+      defs.push(`<mask id="${maskId}" maskUnits="userSpaceOnUse" mask-type="alpha" x="0" y="0" width="${w}" height="${h}"><image x="0" y="0" width="${w}" height="${h}" href="${maskUri}" xlink:href="${maskUri}"/></mask>`);
+      maskAttr = ` mask="url(#${maskId})"`;
+    }
+    textureOverlay = `<rect x="${r2(-bx)}" y="${r2(-by)}" width="${r2(w + 2 * bx)}" height="${r2(h + 2 * by)}" fill="url(#${id}-texture)" opacity="${r2(ov.opacity, 3)}" style="mix-blend-mode:${ov.blend}"${maskAttr}/>`;
   }
   const textBlend = layer.text?.mergeStyle === 'color' ? 'multiply'
     : layer.text?.mergeStyle === 'depth' ? 'soft-light'
@@ -190,8 +208,8 @@ export function layerSvg(layer: GradientLayer, project: GradientProject, id: str
   const textDepth = layer.text && layer.text.depth > 0 && (layer.text.mergeStyle === 'depth' || layer.text.mergeStyle === 'both')
     ? ` filter="url(#${id}-text-depth)"` : '';
   const layerContent = layer.text
-    ? `<g clip-path="url(#${id}-text)"${textBlend ? ` style="mix-blend-mode:${textBlend}"` : ''}${textDepth}>${content}${textureOverlay}</g>`
-    : `${content}${textureOverlay}`;
+    ? `<g clip-path="url(#${id}-text)"${textBlend ? ` style="mix-blend-mode:${textBlend}"` : ''}${textDepth}>${content}${nodeFxOverlay}${textureOverlay}</g>`
+    : `${content}${nodeFxOverlay}${textureOverlay}`;
   return { defs: defs.join(''), body: `<g${tf}${op}${style}${filterAttr}${clipAttr}>${layerContent}</g>` };
 }
 

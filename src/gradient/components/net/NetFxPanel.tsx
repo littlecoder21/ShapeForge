@@ -1,5 +1,5 @@
 import { useMemo, useState, type MouseEvent } from 'react';
-import { Section } from '../../../shared/controls';
+import { Section, Seg } from '../../../shared/controls';
 import { clearNodeFx, colorGroups, fxAmount, hasColourFx, hasNodeFx, setNodeFx, similarNodes } from '../../net/fx';
 import { normalizeNetFx } from '../../net/normalize';
 import { DEFAULT_NET_FX, NODE_FX_INFO, netFxOf, panelFxKeys, type NetFx, type NetMesh } from '../../net/types';
@@ -9,7 +9,7 @@ import { Btn, Num, Row, useNetPanel } from './netHooks';
  * the amount travels through the colour surface exactly like the colour does, so it fades softly through the blends and never ends at the
  * outline of a cell. The look sliders at the bottom are layer-wide. */
 
-const LOOK: { key: keyof NetFx; label: string; min: number; max: number; step: number; unit?: string; scale?: number; hint: string }[] = [
+const LOOK: { key: 'reach' | 'grainSize' | 'softenSize' | 'glowSize'; label: string; min: number; max: number; step: number; unit?: string; scale?: number; hint: string }[] = [
   { key: 'reach', label: 'Reach', min: 0, max: 100, step: 1, unit: '%', scale: 100, hint: 'How far an effect spreads into the blends. Low hugs the colour; high carries a weak effect far into the neighbouring colours.' },
   { key: 'grainSize', label: 'Grain size', min: 1, max: 8, step: 0.1, hint: '1 is fine, per-pixel grain; larger gives soft, bigger grains.' },
   { key: 'softenSize', label: 'Soften size', min: 0.2, max: 6, step: 0.1, unit: '%', hint: 'How wide the Soften blur is, as a share of the canvas width.' },
@@ -34,6 +34,7 @@ export default function NetFxPanel() {
   const look = netFxOf(net);
   const anyFx = hasNodeFx(net);
   const hasFx = (k: string) => hasColourFx(net.nodes[k]);
+  const scopes: { id: NetFx['scope']; label: string }[] = [{ id: 'mesh', label: 'Whole mesh' }, { id: 'nodes', label: 'By node / colour' }];
 
   const selectKeys = (targetKeys: string[], mode: 'replace' | 'add' | 'toggle') => {
     const targets = [...new Set(targetKeys)].filter(k => !!net.nodes[k]);
@@ -98,6 +99,12 @@ export default function NetFxPanel() {
       <Row>
         <Btn onClick={() => edit(n => clearNodeFx(n))} disabled={!anyFx} title="Remove every colour effect from this mesh" testId="ns-fx-clear-all">Clear all colour effects</Btn>
       </Row>
+    </Section>
+
+    <Section title="Layer effect scope" hint="applies to Effects and Texture">
+      <Seg label="Apply to" value={look.scope} options={scopes}
+        onChange={scope => edit(n => withLook(n, { scope }), 'net-fx-scope')} testId="ns-fx-scope" />
+      <p className="hint">By node / colour follows the selected nodes' colours and blends. Set its amount on the Node or Colour effects panel; Whole mesh keeps the layer-wide behavior.</p>
     </Section>
 
     <Section title="Effect look" hint="whole mesh" open={false}>

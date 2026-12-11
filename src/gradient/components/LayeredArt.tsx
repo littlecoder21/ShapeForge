@@ -1,5 +1,5 @@
 import { memo, useMemo, useRef } from 'react';
-import { effectDefs, layerCss, stableNames } from '../engine/css';
+import { effectDefs, filterCss, layerCss, stableNames } from '../engine/css';
 import type { GradientLayer, GradientProject } from '../engine/model';
 import { planSingleLayer, resolveRenderProject } from '../interactive/singleLayer';
 import { normalizeInteractiveSettings } from '../interactive/types';
@@ -11,6 +11,7 @@ import NetLiveCanvas from './net/NetLiveCanvas';
 import { bleedOf } from '../engine/geom';
 import { usesHalftone } from '../halftone/bridge';
 import { usesNet } from '../net/bridge';
+import { netFxOf } from '../net/types';
 import { netSourceKey } from '../net/netSource';
 import { rasterizeMeshLayer } from '../engine/meshField';
 import type { TrailFxRuntime } from '../interactive/trailfx/runtime';
@@ -59,6 +60,8 @@ function LayeredArt({ project: source, rootClass, playing = false, interactiveSh
       const meshFieldEnabled = l.type === 'mesh' && l.mesh.field.enabled && !l.text;
       const halftone = usesHalftone(l);
       const net = usesNet(l);
+      const nodeScope = net && netFxOf(l.net!).scope === 'nodes';
+      const nodeEffectFilter = nodeScope ? filterCss(l, `${rootClass}-${stableNames.cls(l)}`) : '';
       return <i
         key={l.id}
         className={`g-layer g-${l.id}${project.shader?.enabled && l.shader?.enabled ? ' gs-layer-shader' : ''}`}
@@ -75,6 +78,7 @@ function LayeredArt({ project: source, rootClass, playing = false, interactiveSh
         animationScale={1 + 2 * bleedOf(l, project.canvas)}
       />}
       {net && <NetLiveCanvas net={l.net!} canvas={project.canvas} bleed={bleedOf(l, project.canvas)} playing={playing} animation={l.anim} testId={`gs-net-${l.id}`}
+        nodeEffectFilter={nodeEffectFilter} nodeTexture={nodeScope && l.texture.enabled ? l.texture : undefined}
         sourceKey={project.shader?.enabled && l.shader?.enabled ? netSourceKey(rootClass, l.id) : undefined} />}
       {halftone && <HalftoneCanvas doc={l.halftone!} canvas={project.canvas} bleed={bleedOf(l, project.canvas)} playing={playing} testId={`gs-halftone-${l.id}`} sourceRaster={halftoneSources.get(l.id)} sourceKey={halftoneSources.get(l.id)?.key} trailFxRuntimeRef={trailFxRuntimeRef} />}
       {l.text

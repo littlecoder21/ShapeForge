@@ -8,7 +8,7 @@ import { resolveGrid } from './grid';
 import { shaderMotionEnabled } from './animation';
 import { buildRegionRuntime, cellIndex, type RegionRuntime } from './regions';
 import { resolveRelief, type ResolvedRelief } from './reliefRender';
-import { cellKey, type NetMesh } from './types';
+import { cellKey, netFxOf, type NetMesh } from './types';
 
 /* ═══════════ Scene: tessellated, coloured patches ═══════════
  * The mesh becomes one grid of vertices per cell. Cells in the same row band share the same number of divisions along v, cells in
@@ -44,6 +44,8 @@ export interface CellMesh {
   motion?: Float32Array;
   /** fold & depth data per vertex (DEP floats each, see depth.ts): height in px, visible normal x / y, back-ness, fold influence. Absent when the scene has no depth. */
   dep?: Float32Array;
+  /** Per-node layer-effect and texture amounts, when either system is scoped to nodes. */
+  nodeFx?: Float32Array;
   minX: number; minY: number; maxX: number; maxY: number;
 }
 
@@ -98,6 +100,7 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
   // node effects: amounts come out of the colour field as extra channels (they flow exactly like the colour) and are shaped by `reach`
   const look = effectLook(net, w), gI = field.fx.indexOf('grain'), sI = field.fx.indexOf('soften'), lI = field.fx.indexOf('glow');
   const relief = resolveRelief(net, w, h, { time, quality: opts.quality, ss: opts.reliefSs }), rI = relief?.maskNodes ? field.fx.indexOf('relief') : -1;
+  const fxLook = netFxOf(net), effectFx = fxLook.scope === 'nodes' ? field.fx.indexOf('effects') : -1, textureFx = fxLook.scope === 'nodes' ? field.fx.indexOf('texture') : -1;
   const stride: 5 | 7 | 8 = relief?.maskNodes ? 8 : sI >= 0 || lI >= 0 ? 7 : 5, fxMax = field.fxMax;
   const amount = (q: number) => (q < 0 ? 0 : shapeAmount(enc[CH + q], fxMax[q], look.reachP));
   // the surface follows the colour blend exactly (no reach shaping): a node either carries it or not
@@ -129,6 +132,7 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
     const T = hS[i * (nc - 1) + j], B = hS[(i + 1) * (nc - 1) + j], L = vS[i * nc + j], R = vS[i * nc + j + 1];
     const P00 = g.P[i * nc + j], P10 = g.P[i * nc + j + 1], P01 = g.P[(i + 1) * nc + j], P11 = g.P[(i + 1) * nc + j + 1];
     const xy = new Float64Array(count * 2), col = new Float32Array(count * stride);
+    const nodeFx = effectFx >= 0 || textureFx >= 0 ? new Float32Array(count * 2) : undefined;
     const motion = opts.animationMask ? new Float32Array(count) : undefined;
     const motionCorners = motion ? [
       Number(shaderMotionEnabled(net, i, j)), Number(shaderMotionEnabled(net, i, j + 1)),
@@ -199,6 +203,10 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
         const x = xy[o], y = xy[o + 1];
         if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
         cc.at(u, v, enc);
+        if (nodeFx) {
+          nodeFx[vi * 2] = amount(effectFx);
+          nodeFx[vi * 2 + 1] = amount(textureFx);
+        }
         let rgb = field.decode(enc);
         const alpha = enc[3] < 0 ? 0 : enc[3] > 1 ? 1 : enc[3];
         let grain = net.color.grain + amount(gI);
@@ -222,7 +230,7 @@ export function buildScene(net: NetMesh, w: number, h: number, opts: RenderOpts 
       }
     }
     stats.quads += nuj * nvi; stats.vertices += count;
-    cells.push({ key, i, j, nu: nuj, nv: nvi, xy, col, ...(motion ? { motion } : {}), minX, minY, maxX, maxY });
+    cells.push({ key, i, j, nu: nuj, nv: nvi, xy, col, ...(motion ? { motion } : {}), ...(nodeFx ? { nodeFx } : {}), minX, minY, maxX, maxY });
   }
   // fold & depth: heights, normals and facing for every vertex, and the light that follows from them (null when there is nothing to do)
   const depth = opts.animationMask ? null : applyDepth(net, cells, stride, w, h, nr, nc);

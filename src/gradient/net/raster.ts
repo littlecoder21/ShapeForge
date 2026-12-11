@@ -338,6 +338,44 @@ export function rasterizeAnimationMask(scene: Scene, maxEdge = 512): { data: Uin
   return { data, w, h };
 }
 
+/** Rasterises the node-following layer-effect or texture amount into an alpha mask. */
+export function rasterizeNodeFxMask(scene: Scene, key: 'effects' | 'texture', maxEdge = 512): { data: Uint8ClampedArray; w: number; h: number } {
+  const scale = Math.min(1, maxEdge / Math.max(scene.w, scene.h));
+  const w = Math.max(1, Math.round(scene.w * scale)), h = Math.max(1, Math.round(scene.h * scale)), S = 5;
+  const acc = new Float32Array(w * h * S), zbuf = scene.depth ? new Float32Array(w * h).fill(-Infinity) : null, channel = key === 'effects' ? 0 : 1;
+  for (const cell of scene.cells) {
+    if (!cell.nodeFx) continue;
+    const vertices = (cell.nu + 1) * (cell.nv + 1), colors = new Float32Array(vertices * S);
+    for (let i = 0; i < vertices; i++) {
+      const value = Math.max(0, Math.min(1, cell.nodeFx[i * 2 + channel]));
+      colors[i * S] = value; colors[i * S + 1] = value; colors[i * S + 2] = value; colors[i * S + 3] = 1;
+    }
+    const stride = cell.nu + 1;
+    for (let row = 0; row < cell.nv; row++) for (let col = 0; col < cell.nu; col++) {
+      const i00 = row * stride + col, i10 = i00 + 1, i01 = i00 + stride, i11 = i01 + 1;
+      const x0 = cell.xy[i00 * 2] * scale, y0 = cell.xy[i00 * 2 + 1] * scale;
+      const x1 = cell.xy[i10 * 2] * scale, y1 = cell.xy[i10 * 2 + 1] * scale;
+      const x2 = cell.xy[i01 * 2] * scale, y2 = cell.xy[i01 * 2 + 1] * scale;
+      const x3 = cell.xy[i11 * 2] * scale, y3 = cell.xy[i11 * 2 + 1] * scale;
+      if (zbuf && cell.dep) {
+        const z00 = cell.dep[i00 * DEP], z10 = cell.dep[i10 * DEP], z01 = cell.dep[i01 * DEP], z11 = cell.dep[i11 * DEP];
+        fillTriangleZ(acc, zbuf, w, S, 0, h, 1, x0, y0, x1, y1, x3, y3, colors, i00 * S, i10 * S, i11 * S, z00, z10, z11);
+        fillTriangleZ(acc, zbuf, w, S, 0, h, 1, x0, y0, x3, y3, x2, y2, colors, i00 * S, i11 * S, i01 * S, z00, z11, z01);
+      } else {
+        fillTriangle(acc, w, S, 0, h, x0, y0, x1, y1, x3, y3, colors, i00 * S, i10 * S, i11 * S);
+        fillTriangle(acc, w, S, 0, h, x0, y0, x3, y3, x2, y2, colors, i00 * S, i11 * S, i01 * S);
+      }
+    }
+  }
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    const o = i * S, p = i * 4, alpha = Math.max(0, Math.min(1, acc[o] * acc[o + 3]));
+    data[p] = data[p + 1] = data[p + 2] = 255;
+    data[p + 3] = Math.round(alpha * 255);
+  }
+  return { data, w, h };
+}
+
 /** Renders a net mesh to RGBA bytes (pure CPU, runs in Node and in the browser). */
 export function renderNetPixels(net: NetMesh, w: number, h: number, opts: RenderOpts = {}): { data: Uint8ClampedArray; stats: RenderStats; scene: Scene } {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();

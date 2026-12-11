@@ -1,8 +1,8 @@
 import { pngDataUri } from '../engine/png';
 import { applyLocalEffects, hasLocalEffects, type LocalEffectsReport } from './effects';
-import { rasterizeAnimationMask, renderNetPixels, type RenderStats } from './raster';
+import { rasterizeAnimationMask, rasterizeNodeFxMask, renderNetPixels, type RenderStats } from './raster';
 import { buildScene, type RenderOpts } from './scene';
-import type { NetMesh } from './types';
+import { netFxOf, type NetMesh } from './types';
 
 /* Browser side of the renderer: paints the CPU result into a canvas, adds the local (region / cell) effects and bakes still images. */
 
@@ -11,10 +11,16 @@ export interface NetCanvasOpts extends RenderOpts {
   refW?: number;
   /** false skips region / cell effects (interaction frames) */
   effects?: boolean;
+  /** Include masks for node-scoped layer Effects and Texture. */
+  nodeFxMasks?: boolean;
 }
 
 /** Draws the mesh into `canvas` at w × h. The canvas is only resized when it has to be (resizing clears it and flickers). */
-export function renderNetToCanvas(canvas: HTMLCanvasElement, net: NetMesh, w: number, h: number, o: NetCanvasOpts = {}): { stats: RenderStats; fx: LocalEffectsReport; animationMask?: { data: Uint8ClampedArray; w: number; h: number } } {
+export function renderNetToCanvas(canvas: HTMLCanvasElement, net: NetMesh, w: number, h: number, o: NetCanvasOpts = {}): {
+  stats: RenderStats; fx: LocalEffectsReport;
+  animationMask?: { data: Uint8ClampedArray; w: number; h: number };
+  nodeFxMasks?: { effects: { data: Uint8ClampedArray; w: number; h: number }; texture: { data: Uint8ClampedArray; w: number; h: number } };
+} {
   w = Math.max(1, Math.round(w)); h = Math.max(1, Math.round(h));
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== h) canvas.height = h;
@@ -25,7 +31,10 @@ export function renderNetToCanvas(canvas: HTMLCanvasElement, net: NetMesh, w: nu
   image.data.set(data);
   ctx.putImageData(image, 0, 0);
   const fx = o.effects !== false && hasLocalEffects(net) ? applyLocalEffects(ctx, net, scene, w, h, w / Math.max(1, o.refW ?? w)) : { applied: 0, skipped: [] };
-  return { stats, fx, ...(o.animationMask ? { animationMask: rasterizeAnimationMask(scene) } : {}) };
+  const nodeFxMasks = o.nodeFxMasks && netFxOf(net).scope === 'nodes'
+    ? { effects: rasterizeNodeFxMask(scene, 'effects', 1280), texture: rasterizeNodeFxMask(scene, 'texture', 1280) }
+    : undefined;
+  return { stats, fx, ...(o.animationMask ? { animationMask: rasterizeAnimationMask(scene) } : {}), ...(nodeFxMasks ? { nodeFxMasks } : {}) };
 }
 
 /** Paints the mesh into an existing 2D context at the project's pixel size × scale (used by the PNG exporter). */
@@ -37,6 +46,7 @@ export function drawNetIntoContext(ctx: CanvasRenderingContext2D, net: NetMesh, 
 }
 
 const bakeCache = new Map<string, string>();
+const nodeFxMaskCache = new Map<string, string>();
 const hashOf = (s: string) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
 
 /** The mesh as a PNG data URI (what CSS / SVG exports embed). Cached by content. In a browser the PNG is compressed; elsewhere it is a stored PNG at reduced size. */
@@ -61,4 +71,17 @@ export function netAnimationMaskUri(net: NetMesh, canvas: { w: number; h: number
   const scene = buildScene(net, w, h, { quality: 'full', maxQuads: 120_000, animationMask: true });
   const mask = rasterizeAnimationMask(scene, maxEdge);
   return pngDataUri(mask.data, mask.w, mask.h);
+}
+
+/** The selected node-following amount as a PNG alpha mask for CSS / SVG output. */
+export function netNodeFxMaskUri(net: NetMesh, canvas: { w: number; h: number }, key: 'effects' | 'texture', maxEdge = 1280): string {
+  const k = Math.min(1, maxEdge / Math.max(canvas.w, canvas.h)), w = Math.max(1, Math.round(canvas.w * k)), h = Math.max(1, Math.round(canvas.h * k));
+  const json = JSON.stringify(net), cacheKey = `${key}:${hashOf(json)}:${json.length}:${w}x${h}`;
+  const hit = nodeFxMaskCache.get(cacheKey);
+  if (hit) return hit;
+  const scene = buildScene(net, w, h, { quality: 'full', maxQuads: 120_000 });
+  const mask = rasterizeNodeFxMask(scene, key, maxEdge), uri = pngDataUri(mask.data, mask.w, mask.h);
+  if (nodeFxMaskCache.size > 8) nodeFxMaskCache.delete(nodeFxMaskCache.keys().next().value as string);
+  nodeFxMaskCache.set(cacheKey, uri);
+  return uri;
 }

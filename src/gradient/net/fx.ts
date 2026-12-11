@@ -172,8 +172,8 @@ export function setNodeFx(net: NetMesh, keys: Iterable<string>, patch: NodeFx): 
   return n;
 }
 
-/** Removes the colour effects (grain, soften, glow) from the given nodes (all nodes when `keys` is omitted). The surface amount stays: it is
- *  set in the Surface tab and is not a colour effect. */
+/** Removes the colour-following effects from the given nodes (all nodes when `keys` is omitted). The surface amount stays: it is set in
+ *  the Surface tab and is not a colour effect. */
 export function clearNodeFx(net: NetMesh, keys?: Iterable<string>): NetMesh {
   const n = cloneNet(net), list = keys ? [...keys] : Object.keys(n.nodes);
   for (const k of list) {

@@ -71,12 +71,13 @@ export function normalizeNodeFx(raw: unknown): NodeFx | undefined {
 /** The look of the node effects. Only values that differ from the defaults are kept; all defaults returns undefined. */
 export function normalizeNetFx(raw: unknown): Partial<NetFx> | undefined {
   const r = obj(raw), d = DEFAULT_NET_FX, out: Partial<NetFx> = {};
-  const take = (k: keyof NetFx, lo: number, hi: number) => {
+  const take = (k: 'reach' | 'grainSize' | 'softenSize' | 'glowSize', lo: number, hi: number) => {
     if (r[k] === undefined) return;
     const v = Math.round(num(r[k], lo, hi, d[k]) * 1000) / 1000;
     if (Math.abs(v - d[k]) > 1e-9) out[k] = v;
   };
   take('reach', 0, 1); take('grainSize', 1, 8); take('softenSize', 0.2, 6); take('glowSize', 1, 20);
+  if (r.scope === 'nodes' || r.effectsScope === 'nodes' || r.textureScope === 'nodes') out.scope = 'nodes';
   return Object.keys(out).length ? out : undefined;
 }
 

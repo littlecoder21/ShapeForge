@@ -112,7 +112,7 @@ export default function NetNodePanel() {
       <Btn wide onClick={() => flow({ softness: 0.5, spread: 1, falloff: 'smoothstep', customFalloff: 1, boundarySharpness: 0.5, stretch: 1 }, 'net-node-reset')}>Reset distribution</Btn>
     </Section>
 
-    <Section title="Colour effects" hint={panelFxKeys(net).includes('relief') ? 'grain · soften · glow · surface' : 'grain · soften · glow'} open={false}>
+    <Section title="Colour effects" hint={panelFxKeys(net).map(k => NODE_FX_INFO[k].label.toLowerCase()).join(' · ')} open={false}>
       {panelFxKeys(net).map(k => {
         const { value, mixed } = fxAmount(net, keys, k);
         return <div key={k} title={NODE_FX_INFO[k].hint}>

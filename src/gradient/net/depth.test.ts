@@ -82,6 +82,28 @@ test('neighbouring cells agree on height, normal and facing along their shared e
       for (let c = 0; c < DEP; c++) assert.equal(a.dep![va + c], b.dep![vb + c], `cell ${i},${j} edge vertex ${k} channel ${c}`);
     }
   }
+  const cell = s.cells[0], vi = cell.nv * (cell.nu + 1) + cell.nu, tx = cell.xy[vi * 2], ty = cell.xy[vi * 2 + 1];
+  const sum = [0, 0, 0];
+  for (const c of s.cells) {
+    const stride = c.nu + 1, matches = new Set<number>();
+    for (let v = 0; v < (c.nu + 1) * (c.nv + 1); v++) if (c.xy[v * 2] === tx && c.xy[v * 2 + 1] === ty) matches.add(v);
+    for (let k = 0; k < c.nv; k++) for (let q = 0; q < c.nu; q++) {
+      const a = k * stride + q, b = a + 1, d = a + stride + 1, e = a + stride;
+      for (const tri of [[a, b, d], [a, d, e]]) {
+        if (!tri.some(v => matches.has(v))) continue;
+        const [p, r, t] = tri.map(v => ({
+          x: c.xy[v * 2], y: c.xy[v * 2 + 1], z: c.dep![v * DEP],
+        }));
+        const ux = r.x - p.x, uy = r.y - p.y, uz = r.z - p.z, vx = t.x - p.x, vy = t.y - p.y, vz = t.z - p.z;
+        let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        if (nz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+        sum[0] += nx; sum[1] += ny; sum[2] += nz;
+      }
+    }
+  }
+  const length = Math.hypot(...sum), actual = cell.dep!.subarray(vi * DEP + 1, vi * DEP + 3);
+  near(actual[0], sum[0] / length, 1e-5, 'shared vertex normal uses the area-weighted faces from every adjacent cell');
+  near(actual[1], sum[1] / length, 1e-5, 'shared vertex normal uses the area-weighted faces from every adjacent cell');
 });
 
 test('folds: a mountain rises, a valley sinks, overlapping folds add up', () => {

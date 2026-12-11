@@ -34,7 +34,7 @@ export type EdgeMode = 'curve' | 'linear';
 
 /** Effects a node can carry, as an amount of 0…1 each. Every amount is interpolated across the mesh exactly like the node's colour, so an
  *  effect follows the colour regions and fades softly through the blends instead of stopping at the outline of a cell or region. */
-export const NODE_FX_KEYS = ['grain', 'soften', 'glow', 'relief'] as const;
+export const NODE_FX_KEYS = ['grain', 'soften', 'glow', 'relief', 'effects', 'texture'] as const;
 export type NodeFxKey = (typeof NODE_FX_KEYS)[number];
 export type NodeFx = Partial<Record<NodeFxKey, number>>;
 export const NODE_FX_INFO: Readonly<Record<NodeFxKey, { label: string; hint: string }>> = {
@@ -42,11 +42,18 @@ export const NODE_FX_INFO: Readonly<Record<NodeFxKey, { label: string; hint: str
   soften: { label: 'Soften', hint: 'Melts the finest detail (folds, texture, grain) where this colour is.' },
   glow: { label: 'Glow', hint: 'A soft bloom of the bright parts of this colour into its surroundings.' },
   relief: { label: 'Surface', hint: 'Where the 3D surface layer shows. It is switched on from the Surface tab (limit it to chosen colours) and is not an effect of its own.' },
+  effects: { label: 'Layer effects', hint: 'Where the Effects tab stack is applied. The amount follows this node’s colour through neighbouring blends.' },
+  texture: { label: 'Texture', hint: 'Where the Texture tab overlay is applied. The amount follows this node’s colour through neighbouring blends.' },
 };
 /** The effects that have their own sliders in the effect panels. "relief" is driven by the Surface tab, so it is not listed there. */
 export const PANEL_FX_KEYS = ['grain', 'soften', 'glow'] as const satisfies readonly NodeFxKey[];
 /** The effects whose sliders the node and effect panels show for a mesh: "Surface" joins them once the surface layer is limited to the nodes that carry it. */
-export const panelFxKeys = (net: { relief?: { on?: boolean; limit?: string } }): readonly NodeFxKey[] => (net.relief?.on && net.relief.limit === 'nodes' ? NODE_FX_KEYS : PANEL_FX_KEYS);
+export const panelFxKeys = (net: { relief?: { on?: boolean; limit?: string }; fx?: Partial<Pick<NetFx, 'scope'>> }): readonly NodeFxKey[] => {
+  const keys: NodeFxKey[] = [...PANEL_FX_KEYS];
+  if (net.fx?.scope === 'nodes') keys.push('effects', 'texture');
+  if (net.relief?.on && net.relief.limit === 'nodes') keys.push('relief');
+  return keys;
+};
 
 export const NET_FALLOFFS = ['linear', 'smoothstep', 'smootherstep', 'ease-in', 'ease-out', 'gaussian', 'custom'] as const;
 export type NetFalloff = (typeof NET_FALLOFFS)[number];
@@ -189,6 +196,8 @@ export interface NetColor {
 export interface NetFx {
   /** how far an effect reaches into the colour blends: 0 hugs the node colour, 0.5 follows the colour blend exactly, 1 carries a weak effect far into the blends */
   reach: number;
+  /** Whether layer Effects and Texture apply to the whole mesh or only their node/color masks. */
+  scope: 'mesh' | 'nodes';
   /** grain size: 1 = finest (a pixel on a 1200 px wide canvas) … 8 = coarse */
   grainSize: number;
   /** blur radius of Soften, % of the canvas width */
@@ -465,7 +474,7 @@ export const DEFAULT_NET_COLOR: Readonly<NetColor> = Object.freeze({
   brightness: 0, contrast: 1, saturation: 1, gamma: 1, hue: 0, grain: 0, dither: true,
 });
 
-export const DEFAULT_NET_FX: Readonly<NetFx> = Object.freeze({ reach: 0.5, grainSize: 1, softenSize: 1.5, glowSize: 7 });
+export const DEFAULT_NET_FX: Readonly<NetFx> = Object.freeze({ reach: 0.5, scope: 'mesh', grainSize: 1, softenSize: 1.5, glowSize: 7 });
 /** The effect look of a mesh with every default filled in. */
 export const netFxOf = (net: Pick<NetMesh, 'fx'>): NetFx => ({ ...DEFAULT_NET_FX, ...net.fx });
 

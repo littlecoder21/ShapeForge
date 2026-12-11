@@ -4,15 +4,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildCodeExportPackage } from '../engine/codeExport';
-import { flatOutput, layeredOutput } from '../engine/css';
+import { flatOutput, layerCss, layeredOutput, stableNames } from '../engine/css';
 import { newLayer, newProject, type GradientProject } from '../engine/model';
 import { projectSvgParts } from '../engine/svg';
 import { addDeform } from './deformStack';
 import { netConfigJson, netExportConfig, netExportsAsCode, netScript, withBakedGridMesh } from './netExport';
 import { NET_PRESETS, buildNetPreset } from './presets';
-import { renderNetPixels } from './raster';
+import { buildScene } from './scene';
+import { rasterizeNodeFxMask, renderNetPixels } from './raster';
 import { setNodeFx } from './fx';
-import type { NetMesh } from './types';
+import { DEFAULT_NET_FX, panelFxKeys, type NetMesh } from './types';
+import { normalizeNetFx } from './normalize';
 
 const net = buildNetPreset(NET_PRESETS[1], 4);
 const projectWith = (mesh: NetMesh = net, output?: GradientProject['output']): GradientProject => {
@@ -51,6 +53,40 @@ test('node effects and animated deformations travel in the exported mesh', () =>
   assert.equal(Object.values(config.net.nodes).filter((n) => (n as { fx?: unknown }).fx).length, 4);
   assert.equal(config.net.deform.length, added.net.deform.length);
   assert.equal(config.net.deform.find((d: { id: string }) => d.id === added.id).speed, 0.4);
+});
+
+test('layer effects and texture can follow node colour masks in CSS, SVG, and the raster mask', () => {
+  const keys = Object.keys(net.nodes), scoped = setNodeFx(net, [keys[0]], { effects: 1, texture: 0.75 });
+  scoped.fx = { ...DEFAULT_NET_FX, scope: 'nodes' };
+  assert.deepEqual(normalizeNetFx({ scope: 'nodes' }), { scope: 'nodes' });
+  assert.deepEqual(normalizeNetFx({ effectsScope: 'nodes', textureScope: 'mesh' }), { scope: 'nodes' }, 'legacy per-tab scope maps to the shared scope');
+  assert.deepEqual(panelFxKeys(scoped).slice(-2), ['effects', 'texture'], 'one node scope exposes both node amounts');
+  assert.equal(normalizeNetFx({}), undefined, 'default whole-mesh scope stays implicit');
+
+  const scene = buildScene(scoped, 80, 54, { quality: 'full', ss: 1 });
+  assert.ok(scene.cells.some(cell => cell.nodeFx?.some(amount => amount > 0)), 'node amounts reach the tessellated colour field');
+  const mask = rasterizeNodeFxMask(scene, 'effects');
+  const alphas = mask.data.filter((_, index) => index % 4 === 3);
+  assert.ok(alphas.some(alpha => alpha > 0), 'selected colours produce visible mask coverage');
+  assert.ok(alphas.some(alpha => alpha === 0), 'unselected colours remain outside the mask');
+
+  const project = projectWith(scoped), layer = project.layers[0];
+  layer.effects = [{ id: 'fx1', type: 'brightness', enabled: true, params: { amount: 130 } }];
+  layer.texture = { ...layer.texture, enabled: true, angle: 37 };
+  const css = layerCss(layer, project, { rootSel: '.art', names: stableNames });
+  assert.equal((css.match(/::before/g) ?? []).length, 1, 'the node-filter overlay is emitted once even with a texture');
+  assert.match(css, /-webkit-mask-image: url\("data:image\/png;base64,/);
+  const liveCss = layerCss(layer, project, { rootSel: '.art', names: stableNames, live: true });
+  assert.doesNotMatch(liveCss, /::before|::after/, 'live node-scoped effects are painted by the mesh canvas, not layer pseudo-elements');
+  const textureRule = /\.g-[\w-]+::after \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
+  assert.match(textureRule, /background-image: url\("data:image\/svg\+xml,/);
+  assert.doesNotMatch(textureRule, /transform: rotate/, 'rotated node textures do not rotate their mask');
+
+  const svg = projectSvgParts(project);
+  assert.match(svg.defs, /id="g1-node-effects"/);
+  assert.match(svg.defs, /id="g1-node-texture"/);
+  assert.match(svg.body, /mask="url\(#g1-node-texture\)"/);
+  assert.doesNotMatch(svg.body, /<g[^>]*filter="url\(#g1-f\)"/, 'node scope does not filter the whole mesh group');
 });
 
 test('the baked image option is still there', () => {
