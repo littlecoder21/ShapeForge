@@ -62,7 +62,7 @@ export interface LayerGeometry {
 }
 
 export interface TrailPathPoint { x: number; y: number; age: number }
-export interface GenerateOptions { W: number; H: number; time: number; pointer: { x: number; y: number }; draft?: boolean; sourceRaster?: SourceRaster; sourceKey?: string; trailPath?: TrailPathPoint[]; trailKey?: number }
+export interface GenerateOptions { W: number; H: number; time: number; pointer: { x: number; y: number }; draft?: boolean; interactive?: boolean; sourceRaster?: SourceRaster; sourceKey?: string; trailPath?: TrailPathPoint[]; trailKey?: number }
 
 /* ───────────── tone mapping ───────────── */
 
@@ -140,7 +140,7 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
   const gain = printing ? Math.max(color.gain, 0.06) : color.gain;
   const bleed = printing ? Math.max(color.bleed, 0.3) : color.bleed;
   const draftMode = !!opts.draft && adv.adaptiveQuality;      // adaptive quality: only layers that opted in drop to the draft budget while editing
-  const budget = Math.max(500, Math.floor(adv.maxElements * (draftMode ? 0.4 : 1)));
+  const budget = Math.max(500, Math.floor(Math.min(adv.maxElements, opts.interactive ? 4000 : adv.maxElements) * (draftMode ? 0.4 : 1)));
 
   const fieldEval: FieldEvaluator = createFieldEvaluator(layer.fields, W, H, time);
   const layerSampler = createSampler(layer.mapping.source, W, H, { scrollX: extras.scrollX, scrollY: extras.scrollY, raster: opts.sourceRaster });
@@ -600,7 +600,7 @@ function layerKey(layer: HalftoneLayer, doc: HalftoneDoc, o: GenerateOptions): s
     return k === 'imageData' ? (typeof v === 'string' ? dataFingerprint(v) : 0) : v;
   });
   const trailKey = layer.pointerEffect.style === 'trailfx' ? o.trailKey ?? 0 : '';
-  return `${json}|${doc.seed}|${o.W}x${o.H}|${isTimeDependent(layer) ? o.time.toFixed(3) : 0}|${usesPointer(layer) ? `${o.pointer.x.toFixed(1)},${o.pointer.y.toFixed(1)}` : ''}|${trailKey}|${o.sourceKey ?? ''}|${o.draft ? 1 : 0}|${rasterVersion()}`;
+  return `${json}|${doc.seed}|${o.W}x${o.H}|${isTimeDependent(layer) ? o.time.toFixed(3) : 0}|${usesPointer(layer) ? `${o.pointer.x.toFixed(1)},${o.pointer.y.toFixed(1)}` : ''}|${trailKey}|${o.sourceKey ?? ''}|${o.draft ? 1 : 0}|${o.interactive ? 1 : 0}|${rasterVersion()}`;
 }
 
 /** cached geometry carries the ink opacity / blend it was generated with; those are applied from the live layer instead */

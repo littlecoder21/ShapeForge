@@ -75,6 +75,17 @@ test('max size and spacing are independent controls', () => {
   assert.ok(ink0(c).n > ink0(a).n * 2, 'halving the spacing roughly quadruples the dots');
 });
 
+test('interactive generation stays within its preview element budget', () => {
+  const layer = flat(0.6, { spacing: 2 });
+  layer.advanced.maxElements = 12000;
+  const doc = defaultDoc({ layers: [layer], selected: layer.id });
+  clearHalftoneCache();
+  const full = generateDoc(doc, { ...O, time: 0 })[0];
+  const interactive = generateDoc(doc, { ...O, time: 0, interactive: true })[0];
+  assert.ok(full.count > 4000, 'full render uses more than the interaction budget');
+  assert.ok(interactive.count <= 4000, `interactive render produced ${interactive.count} elements`);
+});
+
 /* ───────────── patterns ───────────── */
 
 test('all 42 pattern types produce finite, mostly in-bounds geometry', () => {

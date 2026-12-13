@@ -58,7 +58,7 @@ export class ElementShaper {
 
 /** Everything the generator needs from render options. (Dropping the source raster / trail here would draw mesh-sourced
  *  colours and TrailFX in the live preview but not in PNG / SVG exports — they must always be forwarded.) */
-const genOptions = (o: GenerateOptions): GenerateOptions => ({ W: o.W, H: o.H, time: o.time, pointer: o.pointer, draft: o.draft, sourceRaster: o.sourceRaster, sourceKey: o.sourceKey, trailPath: o.trailPath, trailKey: o.trailKey });
+const genOptions = (o: GenerateOptions): GenerateOptions => ({ W: o.W, H: o.H, time: o.time, pointer: o.pointer, draft: o.draft, interactive: o.interactive, sourceRaster: o.sourceRaster, sourceKey: o.sourceKey, trailPath: o.trailPath, trailKey: o.trailKey });
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 const hex2 = (n: number) => (n < 16 ? '0' : '') + n.toString(16);
@@ -130,7 +130,14 @@ function getScratch(kind: 'layer' | 'ink', w: number, h: number): { canvas: AnyC
   return { canvas: c, ctx };
 }
 
-interface Bucket { path: Path2D; color: string; alpha: number }
+/** One batch of same-coloured dots. A bucket is drawn as several small paths ("chunks") rather than one path with every dot in it:
+ *  a single path with tens of thousands of sub-paths is silently not drawn by some phone GPUs / canvas back-ends, which showed up as
+ *  a preview (and a PNG export) that drew fine as a quick draft and then went blank once the full-quality dots arrived. */
+interface Bucket { chunks: Path2D[]; inChunk: number; color: string; alpha: number }
+/** dots per path: opaque batches have identical pixels however they are split; translucent ones keep bigger chunks so overlaps still merge */
+const CHUNK_OPAQUE = 900, CHUNK_ALPHA = 2500;
+/** how much smaller the chunks get on each retry when a pass is detected as blank */
+const CHUNK_RETRY = [1, 0.1, 0.02];
 const unitPaths = new WeakMap<Outline, Path2D>();
 function unitPath(o: Outline): Path2D {
   let p = unitPaths.get(o);
@@ -144,17 +151,20 @@ function unitPath(o: Outline): Path2D {
 }
 
 /** Build the batched paths of one ink: elements sharing colour and (quantised) opacity are drawn with a single fill. */
-function buildBuckets(g: LayerGeometry, ink: InkGeometry, shaper: ElementShaper): Map<number, Bucket> {
+function buildBuckets(g: LayerGeometry, ink: InkGeometry, shaper: ElementShaper, chunkScale = 1): Map<number, Bucket> {
   const el = ink.elements, cfg = shaper.cfg, W = g.W, H = g.H, buckets = new Map<number, Bucket>();
   const inkRgb = ink.color, rgb = el.rgb;
+  const limitOpaque = Math.max(12, Math.round(CHUNK_OPAQUE * chunkScale)), limitAlpha = Math.max(40, Math.round(CHUNK_ALPHA * chunkScale));
   for (let i = 0; i < el.n; i++) {
     const ob = Math.max(1, Math.round(Math.min(1, el.opacity[i] * ink.opacity) * 24));
     let ck = 0, colour = inkRgb;
     if (rgb) { const r = rgb[i * 3] & 0xfc, gg = rgb[i * 3 + 1] & 0xfc, b = rgb[i * 3 + 2] & 0xfc; ck = ((r << 10) | (gg << 4) | (b >> 2)) + 1; colour = rgbHex(r | 2, gg | 2, b | 2); }
     const key = ck * 32 + ob;
     let bucket = buckets.get(key);
-    if (!bucket) { bucket = { path: new Path2D(), color: colour, alpha: ob / 24 }; buckets.set(key, bucket); }
-    const path = bucket.path, x = el.x[i], y = el.y[i], size = el.size[i], sx = size * cfg.width * (el.stretch ? el.stretch[i] : 1), sy = size * cfg.height, rot = el.rot[i], c = Math.cos(rot), s = Math.sin(rot);
+    if (!bucket) { bucket = { chunks: [], inChunk: 0, color: colour, alpha: ob / 24 }; buckets.set(key, bucket); }
+    if (!bucket.chunks.length || bucket.inChunk >= (bucket.alpha >= 0.999 ? limitOpaque : limitAlpha)) { bucket.chunks.push(new Path2D()); bucket.inChunk = 0; }
+    bucket.inChunk++;
+    const path = bucket.chunks[bucket.chunks.length - 1], x = el.x[i], y = el.y[i], size = el.size[i], sx = size * cfg.width * (el.stretch ? el.stretch[i] : 1), sy = size * cfg.height, rot = el.rot[i], c = Math.cos(rot), s = Math.sin(rot);
     const type = ink.shapes[el.shape[i]] ?? ink.shapes[0], prim = shaper.primitive(type);
     if (prim && !shaper.custom(el.morph[i], el.def[i])) {
       const rx = prim.rx * sx, ry = prim.ry * sy;
@@ -180,16 +190,103 @@ function buildBuckets(g: LayerGeometry, ink: InkGeometry, shaper: ElementShaper)
   return buckets;
 }
 
-function paintBuckets(ctx: Ctx2D, g: LayerGeometry, ink: InkGeometry, shaper: ElementShaper, extraOpacity = 1) {
-  const buckets = buildBuckets(g, ink, shaper), cfg = shaper.cfg;
+function paintBuckets(ctx: Ctx2D, g: LayerGeometry, ink: InkGeometry, shaper: ElementShaper, extraOpacity = 1, chunkScale = 1) {
+  const buckets = buildBuckets(g, ink, shaper, chunkScale), cfg = shaper.cfg;
   const strokeOnly = shaper.outline(ink.shapes[0], 0).strokeOnly;
   for (const b of buckets.values()) {
     ctx.globalAlpha = b.alpha * extraOpacity;
-    if (cfg.fill && !strokeOnly) { ctx.fillStyle = b.color; ctx.fill(b.path as Path2D, 'nonzero'); }
-    if (strokeOnly) { ctx.strokeStyle = b.color; ctx.lineWidth = strokeWidthOf(cfg); ctx.lineJoin = 'round'; ctx.stroke(b.path as Path2D); }
-    else if (cfg.stroke) { ctx.strokeStyle = cfg.strokeColor; ctx.lineWidth = strokeWidthOf(cfg); ctx.lineJoin = 'round'; ctx.stroke(b.path as Path2D); }
+    if (cfg.fill && !strokeOnly) ctx.fillStyle = b.color;
+    if (strokeOnly) { ctx.strokeStyle = b.color; ctx.lineWidth = strokeWidthOf(cfg); ctx.lineJoin = 'round'; }
+    else if (cfg.stroke) { ctx.strokeStyle = cfg.strokeColor; ctx.lineWidth = strokeWidthOf(cfg); ctx.lineJoin = 'round'; }
+    for (const path of b.chunks) {
+      if (cfg.fill && !strokeOnly) ctx.fill(path as Path2D, 'nonzero');
+      if (strokeOnly || cfg.stroke) ctx.stroke(path as Path2D);
+    }
   }
   ctx.globalAlpha = 1;
+}
+
+/* ───────────── blank-draw guard ─────────────
+ * Some devices accept a draw call and paint nothing (a path that is too complex, a lost GPU context, memory pressure). The geometry is
+ * fine — the SVG export of the same document is perfect — so after a full-quality pass we look at a handful of pixels where a dot
+ * must have landed; if they still show bare paper the pass is redone with much smaller paths. */
+
+const hexRgb = (c: string | undefined): [number, number, number] | null => {
+  const m = c ? /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(c.trim()) : null;
+  if (!m) return null;
+  const h = m[1].length === 3 ? m[1].replace(/./g, d => d + d) : m[1];
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+};
+const PROBE = 3, MAX_PROBES = 12;
+
+/** pixel positions (device px) where the last-drawn ink of the top layer must have left a clearly visible mark */
+function pickProbes(geoms: LayerGeometry[], paper: [number, number, number] | null, pw: number, ph: number, scale: number): { x: number; y: number }[] {
+  for (let gi = geoms.length - 1; gi >= 0; gi--) {
+    const g = geoms[gi];
+    if (g.blend !== 'normal' || g.opacity < 0.9) continue;
+    const cfg = g.layer.shape;
+    if (!cfg.fill || cfg.hollow > 0.01) continue;
+    const shaper = new ElementShaper(cfg, 12);
+    for (let ii = g.inks.length - 1; ii >= 0; ii--) {
+      const ink = g.inks[ii], el = ink.elements;
+      if (!el.n) continue;
+      const base = shaper.outline(ink.shapes[0], 0);
+      if (base.strokeOnly || base.hole > 0.01) continue;
+      const blend = effectiveBlend(g, ink);
+      if (blend !== 'normal' && blend !== 'multiply') continue;
+      const flat = hexRgb(ink.color), found: { x: number; y: number }[] = [];
+      const scan = Math.min(el.n, 600);
+      for (let j = 0; j < scan; j++) {
+        const i = Math.floor((j * el.n) / scan);
+        const a = el.opacity[i] * ink.opacity;
+        if (a < 0.6 || el.size[i] * Math.min(cfg.width, cfg.height) * scale < 1.6) continue;      // thinner than ~1.6 device px: coverage too faint to read reliably
+        const px = Math.round((el.x[i] + ink.dx) * scale), py = Math.round((el.y[i] + ink.dy) * scale);
+        if (px < 3 || py < 3 || px > pw - 4 || py > ph - 4) continue;
+        if (paper) {
+          const rgb: [number, number, number] | null = el.rgb ? [el.rgb[i * 3], el.rgb[i * 3 + 1], el.rgb[i * 3 + 2]] : flat;
+          if (!rgb) continue;
+          let diff = 0;
+          for (let k = 0; k < 3; k++) {
+            const target = blend === 'multiply' ? (paper[k] * rgb[k]) / 255 : rgb[k];
+            diff = Math.max(diff, Math.abs((target - paper[k]) * Math.min(1, a)));
+          }
+          if (diff < 40) continue;
+        }
+        found.push({ x: px, y: py });
+      }
+      if (found.length) {
+        const step = Math.max(1, Math.floor(found.length / MAX_PROBES)), out: { x: number; y: number }[] = [];
+        for (let k = 0; k < found.length && out.length < MAX_PROBES; k += step) out.push(found[k]);
+        return out;
+      }
+    }
+    return [];            // only the top layer is probed: anything above it could legitimately cover the probes
+  }
+  return [];
+}
+
+/** true = at least half of the probed dots are visible, false = most show bare paper (a blank or mostly blank pass), null = could not tell */
+function dotsVisible(ctx: Ctx2D, probes: { x: number; y: number }[], paper: [number, number, number] | null): boolean | null {
+  if (!probes.length) return null;
+  try {
+    const src = (ctx as { canvas?: AnyCanvas }).canvas;
+    if (!src) return null;
+    // copy the probe pixels into one tiny canvas and read that back once: the big canvas is never read, so it keeps its GPU path
+    const w = probes.length * PROBE, probe = makeCanvas(w, PROBE), pctx = probe.getContext('2d') as Ctx2D | null;
+    if (!pctx) return null;
+    probes.forEach((p, k) => pctx.drawImage(src as CanvasImageSource, p.x - 1, p.y - 1, PROBE, PROBE, k * PROBE, 0, PROBE, PROBE));
+    const d = pctx.getImageData(0, 0, w, PROBE).data;
+    let seen = 0;
+    for (let k = 0; k < probes.length; k++) {
+      let hit = false;
+      for (let y = 0; y < PROBE && !hit; y++) for (let x = 0; x < PROBE && !hit; x++) {
+        const i = (y * w + k * PROBE + x) * 4;
+        hit = paper ? Math.max(Math.abs(d[i] - paper[0]), Math.abs(d[i + 1] - paper[1]), Math.abs(d[i + 2] - paper[2])) > 10 : d[i + 3] > 60;
+      }
+      if (hit) seen++;
+    }
+    return seen * 2 >= probes.length;
+  } catch { return null; }
 }
 
 export interface CanvasRenderOptions extends GenerateOptions {
@@ -199,8 +296,8 @@ export interface CanvasRenderOptions extends GenerateOptions {
   transparent?: boolean;
 }
 
-/** Draw pre-generated layer geometry onto a 2D context. The canvas must be W·scale × H·scale pixels. */
-export function drawGeometry(ctx: Ctx2D, geoms: LayerGeometry[], doc: Pick<HalftoneDoc, 'paper'>, o: { W: number; H: number; scale: number; transparent?: boolean }): void {
+/** One full paint of the geometry (paper, then every layer). `chunk` scales how many dots go into one path. */
+function paintAll(ctx: Ctx2D, geoms: LayerGeometry[], doc: Pick<HalftoneDoc, 'paper'>, o: { W: number; H: number; scale: number; transparent?: boolean }, chunk: number): void {
   const { W, H, scale } = o, pw = Math.max(1, Math.round(W * scale)), ph = Math.max(1, Math.round(H * scale));
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
   ctx.clearRect(0, 0, pw, ph);
@@ -217,7 +314,7 @@ export function drawGeometry(ctx: Ctx2D, geoms: LayerGeometry[], doc: Pick<Halft
       if (bleed > 0.05) {
         const s = getScratch('ink', pw, ph);
         s.ctx.setTransform(scale, 0, 0, scale, ink.dx * scale, ink.dy * scale);
-        paintBuckets(s.ctx, g, ink, shaper);
+        paintBuckets(s.ctx, g, ink, shaper, 1, chunk);
         target.save();
         target.setTransform(1, 0, 0, 1, 0, 0); target.globalCompositeOperation = CANVAS_BLEND[blend];
         if ('filter' in target) (target as CanvasRenderingContext2D).filter = `blur(${r2(bleed * 0.6 * scale)}px)`;
@@ -226,7 +323,7 @@ export function drawGeometry(ctx: Ctx2D, geoms: LayerGeometry[], doc: Pick<Halft
       } else {
         target.save();
         target.setTransform(scale, 0, 0, scale, ink.dx * scale, ink.dy * scale); target.globalCompositeOperation = CANVAS_BLEND[blend];
-        paintBuckets(target, g, ink, shaper);
+        paintBuckets(target, g, ink, shaper, 1, chunk);
         target.restore();
       }
     }
@@ -239,12 +336,35 @@ export function drawGeometry(ctx: Ctx2D, geoms: LayerGeometry[], doc: Pick<Halft
   }
 }
 
+/** Draw pre-generated layer geometry onto a 2D context. The canvas must be W·scale × H·scale pixels.
+ *  Returns false only when a full-quality pass was verified blank on every attempt (see "blank-draw guard"). */
+export function drawGeometry(ctx: Ctx2D, geoms: LayerGeometry[], doc: Pick<HalftoneDoc, 'paper'>, o: { W: number; H: number; scale: number; transparent?: boolean }): boolean {
+  const { W, H, scale } = o, pw = Math.max(1, Math.round(W * scale)), ph = Math.max(1, Math.round(H * scale));
+  // quick draft passes are not verified (no read-back while dragging); only a full pass with enough dots to be at risk is
+  const total = geoms.reduce((n, g) => n + g.inks.reduce((m, ink) => m + ink.elements.n, 0), 0);
+  const verify = total >= 2500 && !geoms.some(g => g.draft) && !doc.paper.imageData;
+  const paper = doc.paper.enabled && !o.transparent ? hexRgb(doc.paper.color) : null;
+  const opaquePaper = doc.paper.enabled && !o.transparent;
+  if (verify && opaquePaper && !paper) { paintAll(ctx, geoms, doc, o, 1); return true; }   // paper colour we cannot read: nothing to compare against
+  const probes = verify ? pickProbes(geoms, paper, pw, ph, scale) : [];
+  for (let attempt = 0; attempt < CHUNK_RETRY.length; attempt++) {
+    paintAll(ctx, geoms, doc, o, CHUNK_RETRY[attempt]);
+    if (!probes.length || dotsVisible(ctx, probes, paper) !== false) return true;
+  }
+  return false;
+}
+
 /** Generate + draw a document onto a canvas that is already sized to W·scale × H·scale. Returns the geometry (for stats / handles). */
 export function renderHalftoneCanvas(canvas: AnyCanvas, doc: HalftoneDoc, o: CanvasRenderOptions): LayerGeometry[] {
   const scale = o.scale ?? 1;
   const geoms = generateDoc(doc, genOptions(o));
   const ctx = canvas.getContext('2d') as Ctx2D;
-  drawGeometry(ctx, geoms, doc, { W: o.W, H: o.H, scale, transparent: o.transparent });
+  const drawn = drawGeometry(ctx, geoms, doc, { W: o.W, H: o.H, scale, transparent: o.transparent });
+  if (!drawn && !o.draft) {
+    // last resort: the full-quality dots would not paint on this device, so draw the lighter draft version rather than a blank picture
+    const lite = generateDoc(doc, genOptions({ ...o, draft: true }));
+    if (lite.some(g => g.draft)) drawGeometry(ctx, lite, doc, { W: o.W, H: o.H, scale, transparent: o.transparent });
+  }
   return geoms;
 }
 

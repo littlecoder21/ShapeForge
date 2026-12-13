@@ -202,6 +202,19 @@ export async function ensureRasters(doc: HalftoneDoc, W: number, H: number): Pro
   return added;
 }
 
+/** Register the text rasters of a document right now. Text is drawn synchronously, so unlike a file it needs no await — and this touches
+ *  nothing else (in particular not the "wanted" set of the main canvas), so small side renders such as preset thumbnails can use it safely. */
+export function ensureTextRastersSync(doc: HalftoneDoc, W: number, H: number): boolean {
+  let added = false;
+  for (const spec of rasterSpecs(doc)) {
+    if (spec.kind !== 'text') continue;
+    const key = rasterKey(spec, W, H);
+    if (!key || hasRaster(key)) continue;
+    try { registerRaster(key, rasteriseText(spec, W, H)); added = true; } catch { /* keeps the neutral placeholder */ }
+  }
+  return added;
+}
+
 /** True while some raster source is waiting to be decoded. */
 export const needsRasters = (doc: HalftoneDoc, W: number, H: number): boolean =>
   rasterSpecs(doc).some(spec => { const k = rasterKey(spec, W, H); return !!k && !getRaster(k); })

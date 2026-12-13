@@ -3,6 +3,7 @@ import { Plus, Search, Shuffle, Trash2 } from 'lucide-react';
 import { applyPresetToLayer, carrySubject, docFromPreset, HALFTONE_PRESETS, hasFileData, layerForPreset, PRESET_GROUPS, randomizeLayer, randomPaper } from '../../halftone/presets';
 import { hid } from '../../halftone/defaults';
 import { hasRaster, rasterKey } from '../../halftone/sources';
+import { ensureTextRastersSync } from '../../halftone/rasterLoader';
 import { renderHalftoneCanvas } from '../../halftone/render';
 import type { HalftoneLayer, HalftonePreset } from '../../halftone/types';
 import { Note, TextField, Tog, usePersisted, type HT } from './kit';
@@ -23,6 +24,7 @@ function thumbOf(p: HalftonePreset, srcKey = '', mine?: HalftoneLayer): string {
   try {
     const doc = docFromPreset(p);
     if (mine) { const l = { ...applyPresetToLayer(mine, p), visible: true, solo: false, locked: false, opacity: 1, blend: 'normal' as const }; doc.layers = [l]; doc.selected = l.id; }
+    ensureTextRastersSync(doc, TW, TH);      // Typography looks read their word from a raster of this thumbnail's size — without it the tile shows a grey placeholder grid
     renderHalftoneCanvas(c, doc, { W: TW, H: TH, time: 0, pointer: { x: 50, y: 50 }, scale: 1.5 });
   } catch { /* blank thumbnail */ }
   const url = c.toDataURL('image/jpeg', 0.82);

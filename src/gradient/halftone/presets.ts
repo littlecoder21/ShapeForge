@@ -2,6 +2,7 @@ import { clone, defaultDoc, hid, inksForMode, normalizeDoc, normalizeLayer, PATT
 import { mulberry32 } from './math';
 import { UPGRADE_PRESETS } from './presets.upgrade';
 import { REFERENCE_PRESETS } from './presets.reference';
+import { MORE_PRESETS } from './presets.more';
 import { PATTERN_INFO, PATTERN_TYPE_DEFAULTS } from './patterns';
 import type { ColorMode, HalftoneDoc, HalftoneLayer, HalftonePreset, InkConfig, PatternType, RampStop, ShapeType, SourceSpec } from './types';
 
@@ -162,7 +163,7 @@ const BASE_PRESETS: P[] = [
 ];
 
 /** the original presets first (their order and content are frozen — a golden test pins them), then the techniques added by the upgrade, then the source-independent image / SVG looks */
-export const HALFTONE_PRESETS: P[] = [...BASE_PRESETS, ...UPGRADE_PRESETS, ...REFERENCE_PRESETS];
+export const HALFTONE_PRESETS: P[] = [...BASE_PRESETS, ...UPGRADE_PRESETS, ...REFERENCE_PRESETS, ...MORE_PRESETS];
 
 /* ───────────── applying presets ───────────── */
 
