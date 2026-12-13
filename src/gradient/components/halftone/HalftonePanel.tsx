@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Trash2, Upload } from 'lucide-react';
+import { FileUp, ImageUp, Trash2, Upload } from 'lucide-react';
 import { Seg } from '../../../shared/controls';
 import { useStore } from '../../engine/store';
 import { newHalftoneLayer, usesHalftone } from '../../halftone/bridge';
@@ -15,7 +15,9 @@ import { PatternSection, ShapeSection } from './PatternShape';
 import { presetThumb, PresetsSection } from './Presets';
 import { Group, Note, Pick, Tog, useHalftone, usePersisted, type HT } from './kit';
 import { DensitySection, WarpSection } from './WarpDensity';
-import { readBackgroundFile } from '../../halftone/rasterLoader';
+import { importSourceFile, readBackgroundFile } from '../../halftone/rasterLoader';
+import { fileSourceSpec, isFileSource } from '../../halftone/sourceProc';
+import { SourceSection } from './SourcePanel';
 import './halftone.css';
 
 /* ═══════════ Halftone Studio ═══════════
@@ -23,9 +25,9 @@ import './halftone.css';
  * already does with layers (undo, opacity, blend, effects, transform, masks, export) applies to a halftone too.
  */
 
-type Tab = 'presets' | 'pattern' | 'warp' | 'density' | 'regions' | 'shape' | 'mapping' | 'fields' | 'color' | 'layers' | 'motion' | 'interact' | 'advanced';
+type Tab = 'source' | 'presets' | 'pattern' | 'warp' | 'density' | 'regions' | 'shape' | 'mapping' | 'fields' | 'color' | 'layers' | 'motion' | 'interact' | 'advanced';
 const TABS: { id: Tab; label: string }[] = [
-  { id: 'presets', label: 'Presets' }, { id: 'pattern', label: 'Pattern' }, { id: 'warp', label: 'Warp' }, { id: 'density', label: 'Density' }, { id: 'regions', label: 'Regions' }, { id: 'shape', label: 'Shape' }, { id: 'mapping', label: 'Mapping' }, { id: 'fields', label: 'Fields' },
+  { id: 'source', label: 'Source' }, { id: 'presets', label: 'Presets' }, { id: 'pattern', label: 'Pattern' }, { id: 'warp', label: 'Warp' }, { id: 'density', label: 'Density' }, { id: 'regions', label: 'Regions' }, { id: 'shape', label: 'Shape' }, { id: 'mapping', label: 'Mapping' }, { id: 'fields', label: 'Fields' },
   { id: 'color', label: 'Color' }, { id: 'layers', label: 'Layers' }, { id: 'motion', label: 'Motion' }, { id: 'interact', label: 'Interact' }, { id: 'advanced', label: 'Advanced' },
 ];
 const QUICK = ['classic-black', 'cmyk-poster', 'white-on-black', 'stochastic-stipple', 'cmyk-mandala', 'riso-duotone'];
@@ -47,19 +49,48 @@ function Launcher() {
     store.select(layer.id);
     announce('Added a Halftone Studio layer from the old builder settings');
   };
+  /** a new halftone object built from the user's own picture or SVG: the classic screen is the starting look, every preset can replace it later */
+  const imageInput = useRef<HTMLInputElement>(null), svgInput = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const fromFile = async (f?: File) => {
+    if (!f) return;
+    setBusy(true); setError('');
+    try {
+      const r = await importSourceFile(f);
+      const name = f.name.replace(/\.[^.]+$/, '').slice(0, 40) || (r.kind === 'svg' ? 'SVG' : 'Image');
+      const start = presetById('classic-black');
+      const doc = start ? docFromPreset(start) : defaultDoc();
+      const first = doc.layers[0];
+      first.name = `${name} halftone`;
+      first.mapping = { ...first.mapping, source: fileSourceSpec(first.mapping.source, r) };
+      const layer = newHalftoneLayer(doc, `${name} halftone`);
+      store.update(project => ({ ...project, layers: [layer, ...project.layers] }));
+      store.select(layer.id);
+      announce(`Added ${layer.name}`);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not read that file'); }
+    finally { setBusy(false); }
+  };
   const [ready, setReady] = useState(false);
   useEffect(() => { const t = setTimeout(() => setReady(true), 0); return () => clearTimeout(t); }, []);
   return <div className="ht-launch" data-testid="ht-launcher">
     <h3>Halftone Studio</h3>
-    <p>Build print-style halftones: {PATTERN_TYPES.length} dot patterns, a warp stack, density zones you can paint, hybrid pattern blends, regions, morphing shapes, multi-ink CMYK with misregistration, fields, modulation and animation. A halftone is an ordinary layer, so opacity, blend modes, effects and exports all work with it.</p>
+    <p>Build print-style halftones: {PATTERN_TYPES.length} dot patterns, a warp stack, density zones you can paint, hybrid pattern blends, regions, morphing shapes, multi-ink CMYK with misregistration, fields, modulation and animation. Start from your own picture or SVG, or from a generated source. A halftone is an ordinary layer, so opacity, blend modes, effects and exports all work with it.</p>
     <div className="ht-quick">
       {ready && QUICK.map(id => { const p = presetById(id); return p ? <button type="button" key={id} className="ht-quick-tile" onClick={() => create(id)}><img src={presetThumb(p)} alt="" width={168} height={112} /><span>{p.name}</span></button> : null; })}
     </div>
+    <input ref={imageInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp,image/*" hidden data-testid="ht-launch-image-input" onChange={e => { void fromFile(e.target.files?.[0]); e.target.value = ''; }} />
+    <input ref={svgInput} type="file" accept="image/svg+xml,.svg" hidden data-testid="ht-launch-svg-input" onChange={e => { void fromFile(e.target.files?.[0]); e.target.value = ''; }} />
     <div className="btn-row">
-      <button type="button" className="btn primary" onClick={() => create()} data-testid="ht-create">New halftone layer</button>
+      <button type="button" className="btn primary" disabled={busy} onClick={() => imageInput.current?.click()} data-testid="ht-create-image"><ImageUp />{busy ? 'Reading file…' : 'Halftone an image'}</button>
+      <button type="button" className="btn primary" disabled={busy} onClick={() => svgInput.current?.click()} data-testid="ht-create-svg"><FileUp />Halftone an SVG</button>
+    </div>
+    {error && <Note tone="warn">{error}</Note>}
+    <div className="btn-row">
+      <button type="button" className="btn" onClick={() => create()} data-testid="ht-create">New generated halftone</button>
       <button type="button" className="btn" onClick={fromOld}>From the old Halftone builder</button>
     </div>
-    <Note>Select a halftone layer in the Layers tab to edit it here at any time.</Note>
+    <Note>Pictures and SVG files are processed without ever changing the original, and every preset, pattern, shape, warp, field, ink and animation works with both. Select a halftone layer in the Layers tab to edit it here at any time.</Note>
   </div>;
 }
 
@@ -73,7 +104,7 @@ function ImageBackground({ ht }: { ht: HT }) {
     catch (e) { setError(e instanceof Error ? e.message : 'Could not read that image'); }
   };
   const imageData = ht.doc.paper.imageData ?? '';
-  return <Group title="Image background">
+  return <Group title="Image background" hint="behind the dots">
     <input ref={file} type="file" accept="image/*,.svg" hidden data-testid="ht-background-image-input" onChange={e => { void upload(e.target.files?.[0]); e.target.value = ''; }} />
     <button type="button" className="btn small" onClick={() => file.current?.click()}>
       <Upload />{imageData ? 'Replace background image' : 'Choose background image'}
@@ -92,7 +123,7 @@ function ImageBackground({ ht }: { ht: HT }) {
 
 function Studio({ ht }: { ht: HT }) {
   const [mode, setMode] = usePersisted<'basic' | 'advanced'>('shapeforge.halftone.mode', 'basic');
-  const [tab, setTab] = useState<Tab>('pattern');
+  const [tab, setTab] = useState<Tab>(() => (isFileSource(ht.sub.mapping.source) ? 'source' : 'pattern'));
   const { store } = useStudio();
   const adv = mode === 'advanced';
   const { doc, sub, editDoc, project } = ht;
@@ -112,13 +143,14 @@ function Studio({ ht }: { ht: HT }) {
   };
   const body = (() => {
     switch (tab) {
+      case 'source': return <SourceSection ht={ht} advanced={adv} />;
       case 'presets': return <PresetsSection ht={ht} />;
       case 'pattern': return <PatternSection ht={ht} adv={adv} />;
       case 'warp': return <WarpSection ht={ht} />;
       case 'density': return <DensitySection ht={ht} />;
       case 'regions': return <RegionsSection ht={ht} />;
       case 'shape': return <ShapeSection ht={ht} adv={adv} />;
-      case 'mapping': return <MappingSection ht={ht} adv={adv} />;
+      case 'mapping': return <MappingSection ht={ht} adv={adv} openSource={() => setTab('source')} />;
       case 'fields': return <FieldsSection ht={ht} adv={adv} />;
       case 'color': return <ColorSection ht={ht} adv={adv} />;
       case 'layers': return <LayersSection ht={ht} />;

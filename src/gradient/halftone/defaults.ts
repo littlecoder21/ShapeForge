@@ -4,8 +4,10 @@ import {
   type ExportProfile, type HybridBlend, type HybridSource, type PaintMap, type PatternRegion, type RegionBlend, type RegionMode, type ShapeBehavior, type WarpBlend, type WarpConfig, type WarpItem,
   type WarpType, type ZoneConfig, type ZoneCurvePoint, type ZoneInfluence, type ZoneShape, type AnimConfig, type AnimTrack, type ColorConfig, type CurveKind, type CurveSpec, type DeformItem, type DeformType,
   type FieldConfig, type FieldTarget, type HalftoneDoc, type HalftoneLayer, type HTBlend, type InkConfig, type MappingConfig, type MaskConfig, type ModConfig,
-  type MorphConfig, type PatternConfig, type PatternType, type RampStop, type Route, type ShapeConfig, type ShapeType, type SizeConfig, type SourceSpec, type ToneConfig,
+  type MorphConfig, type PatternConfig, type PatternType, type RampStop, type Route, type ShapeConfig, type ShapeType, type SizeConfig, type SourceMeta, type SourceSpec, type ToneConfig,
 } from './types';
+import { defaultProc, normalizeProc, normalizeSvgOptions } from './sourceProc';
+import { isSvgDataUrl, isVerifiedSvgUrl, sanitizeSvgDataUrl } from './svgSafe';
 
 /* Defaults and validation. `normalizeDoc` accepts anything (an old project, a hand-edited preset, garbage) and returns a
  * complete, in-range document, so the engine never has to defend against missing or out-of-range values. */
@@ -220,8 +222,55 @@ function normalizeRamp(raw: unknown, fallback: RampStop[]): RampStop[] {
   const out = raw.filter(isRecord).slice(0, 12).map(s => ({ pos: num(s.pos, 0, 0, 1), color: hex(s.color, '#808080') }));
   return out.length >= 2 ? out : fallback.map(s => ({ ...s }));
 }
+/** upper bound of a stored image / SVG data URL; longer data would be cut mid-stream and no longer decode, so it is refused instead */
+export const MAX_SOURCE_DATA = 4_000_000;
 export function normalizeSource(raw: unknown, fallback: SourceSpec = defaultSource()): SourceSpec {
   const r = isRecord(raw) ? raw : {};
+  const out = normalizeSourceCore(r, fallback);
+  // processing / SVG options / import details exist only on file sources that have them: documents stay byte-identical until a file is imported
+  if (out.kind === 'image' || out.kind === 'svg') {
+    if (isRecord(r.proc)) out.proc = normalizeProc(r.proc, fallback.proc ?? defaultProc());
+    else if (fallback.proc && fallback.kind === out.kind && r.imageData === undefined) out.proc = normalizeProc(fallback.proc, fallback.proc);
+    if (isRecord(r.svg)) out.svg = normalizeSvgOptions(r.svg);
+    else if (fallback.svg && r.imageData === undefined) out.svg = { ...fallback.svg };
+    const meta = normalizeMeta(r.meta ?? (r.imageData === undefined ? fallback.meta : undefined));
+    if (meta) out.meta = meta;
+    // stored SVG text is never trusted — not even with a "cleaned" report attached, which pasted JSON could fake: it is sanitised here unless this very
+    // string was already cleaned in this session (the importer and this function both record what they produced)
+    if (out.imageData && isSvgDataUrl(out.imageData) && !isVerifiedSvgUrl(out.imageData)) {
+      const clean = sanitizeSvgDataUrl(out.imageData);
+      if (!clean) out.imageData = '';
+      else {
+        const vb = clean.report.viewBox;
+        out.imageData = clean.url; out.kind = 'svg';
+        out.meta = { name: out.meta?.name ?? '', type: 'svg', width: vb[2], height: vb[3], hasAlpha: true, bytes: clean.url.length, svg: clean.report };
+      }
+    }
+  }
+  return out;
+}
+function normalizeMeta(raw: unknown): SourceMeta | undefined {
+  if (!isRecord(raw)) return undefined;
+  const rep = isRecord(raw.svg) ? raw.svg : null;
+  const meta: SourceMeta = {
+    name: str(raw.name, '', 120), type: raw.type === 'svg' ? 'svg' : 'image', width: num(raw.width, 0, 0, 100000), height: num(raw.height, 0, 0, 100000),
+    hasAlpha: bool(raw.hasAlpha, false), bytes: num(raw.bytes, 0, 0, 1e10),
+  };
+  if (rep) {
+    const vb = Array.isArray(rep.viewBox) ? rep.viewBox.map(v => num(v, 0, -1e9, 1e9)) : [0, 0, 100, 100];
+    const rem = isRecord(rep.removed) ? rep.removed : {};
+    const c = (k: string) => Math.round(num(rem[k], 0, 0, 1e6));
+    meta.svg = {
+      viewBox: [vb[0] ?? 0, vb[1] ?? 0, vb[2] ?? 100, vb[3] ?? 100], elements: Math.round(num(rep.elements, 0, 0, 1e7)), shapes: Math.round(num(rep.shapes, 0, 0, 1e7)), groups: Math.round(num(rep.groups, 0, 0, 1e7)),
+      hasText: bool(rep.hasText, false), hasStroke: bool(rep.hasStroke, false), hasGradient: bool(rep.hasGradient, false), hasFilter: bool(rep.hasFilter, false), hasMaskOrClip: bool(rep.hasMaskOrClip, false), hasImage: bool(rep.hasImage, false),
+      colors: Array.isArray(rep.colors) ? rep.colors.filter((x): x is string => typeof x === 'string' && /^#[0-9a-f]{6}$/i.test(x)).slice(0, 24) : [],
+      removed: { scripts: c('scripts'), handlers: c('handlers'), external: c('external'), foreign: c('foreign'), animation: c('animation'), other: c('other') },
+      warnings: Array.isArray(rep.warnings) ? rep.warnings.filter((x): x is string => typeof x === 'string').slice(0, 8).map(x => x.slice(0, 240)) : [],
+    };
+  }
+  return meta;
+}
+function normalizeSourceCore(r: Record<string, unknown>, fallback: SourceSpec): SourceSpec {
   return {
     kind: oneOf(r.kind, SOURCE_KIND_IDS, fallback.kind), value: num(r.value, fallback.value, 0, 1),
     ax: num(r.ax, fallback.ax, -50, 150), ay: num(r.ay, fallback.ay, -50, 150), bx: num(r.bx, fallback.bx, -50, 150), by: num(r.by, fallback.by, -50, 150),
@@ -231,7 +280,7 @@ export function normalizeSource(raw: unknown, fallback: SourceSpec = defaultSour
     warp: num(r.warp, fallback.warp, 0, 3), seed: Math.round(num(r.seed, fallback.seed, 0, 99999)), softness: num(r.softness, fallback.softness, 0, 1), steps: Math.round(num(r.steps, fallback.steps, 0, 32)),
     contrast: num(r.contrast, fallback.contrast, 0, 6), gamma: num(r.gamma, fallback.gamma, 0.1, 5), invert: bool(r.invert, fallback.invert),
     ramp: normalizeRamp(r.ramp, fallback.ramp), text: str(r.text, fallback.text, 200), fontFamily: str(r.fontFamily, fallback.fontFamily, 120), fontWeight: Math.round(num(r.fontWeight, fallback.fontWeight, 100, 900) / 100) * 100,
-    imageData: typeof r.imageData === 'string' && (r.imageData === '' || r.imageData.startsWith('data:image/')) ? r.imageData.slice(0, 1_500_000) : fallback.imageData,
+    imageData: typeof r.imageData === 'string' && (r.imageData === '' || (r.imageData.startsWith('data:image/') && r.imageData.length <= MAX_SOURCE_DATA)) ? r.imageData : fallback.imageData,
     fit: oneOf(r.fit, ['cover', 'contain', 'stretch'] as const, fallback.fit), zoom: num(r.zoom, fallback.zoom, 0.1, 10), offsetX: num(r.offsetX, fallback.offsetX, -100, 100), offsetY: num(r.offsetY, fallback.offsetY, -100, 100),
   };
 }
@@ -257,8 +306,8 @@ function normalizeSize(raw: unknown): SizeConfig {
     manual: num(r.manual, d.manual, 0, 1), angle: num(r.angle, d.angle, -720, 720), frequency: num(r.frequency, d.frequency, 0.1, 60), phase: num(r.phase, d.phase, -360, 360),
   };
 }
-const ROUTE_SOURCE_IDS = ['tone', 'luminance', 'alpha', 'red', 'green', 'blue', 'linear', 'radial', 'angular', 'distance', 'noise', 'random', 'index', 'mask', 'pointer', 'time'] as const;
-const ROUTE_TARGET_IDS = ['size', 'shape', 'rotation', 'opacity', 'color', 'density', 'position', 'deformation', 'visibility'] as const;
+const ROUTE_SOURCE_IDS = ['tone', 'luminance', 'alpha', 'red', 'green', 'blue', 'hue', 'saturation', 'edge', 'local', 'shape', 'linear', 'radial', 'angular', 'distance', 'noise', 'random', 'index', 'mask', 'pointer', 'time'] as const;
+const ROUTE_TARGET_IDS = ['size', 'shape', 'rotation', 'opacity', 'color', 'density', 'position', 'deformation', 'visibility', 'spacing', 'fieldStrength'] as const;
 function normalizeRoutes(raw: unknown): Route[] {
   if (!Array.isArray(raw)) return [];
   return raw.filter(isRecord).slice(0, 16).map(r => ({
@@ -520,6 +569,13 @@ export function normalizeLayer(raw: unknown, index = 0): HalftoneLayer {
     warp: normalizeWarp(r.warp), density: normalizeDensity(r.density), compose: normalizeCompose(r.compose), regions: normalizeRegions(r.regions),
   };
 }
+/** the backdrop picture of a document: an SVG backdrop goes through the same sanitiser as an SVG source */
+function paperImage(v: unknown): string {
+  if (typeof v !== 'string' || !(v === '' || v.startsWith('data:image/'))) return '';
+  let url = v;
+  if (isSvgDataUrl(url) && !isVerifiedSvgUrl(url)) { const clean = sanitizeSvgDataUrl(url); url = clean ? clean.url : ''; }
+  return url.slice(0, 1_500_000);
+}
 export function normalizeDoc(raw: unknown): HalftoneDoc {
   const r = isRecord(raw) ? raw : {};
   const layers = Array.isArray(r.layers) ? r.layers.slice(0, 24).map((l, i) => normalizeLayer(l, i)) : [];
@@ -531,7 +587,7 @@ export function normalizeDoc(raw: unknown): HalftoneDoc {
     version: HALFTONE_VERSION, layers, selected: typeof r.selected === 'string' && ids.has(r.selected) ? r.selected : layers[0].id,
     paper: {
       enabled: bool(paper.enabled, true), color: hex(paper.color, '#f7f4ec'),
-      imageData: typeof paper.imageData === 'string' && (paper.imageData === '' || paper.imageData.startsWith('data:image/')) ? paper.imageData.slice(0, 1_500_000) : '',
+      imageData: paperImage(paper.imageData),
       imageFit: oneOf(paper.imageFit, ['cover', 'contain', 'stretch'] as const, 'cover'),
     }, seed: Math.round(num(r.seed, 7, 0, 99999)), time: num(r.time, 0, 0, 3600),
     sourceLayerId: typeof r.sourceLayerId === 'string' ? r.sourceLayerId.slice(0, 40) : undefined,

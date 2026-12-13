@@ -7,7 +7,8 @@
  * own pattern, shape, tonal mapping, fields, inks, modulation and animation.
  */
 
-export const HALFTONE_VERSION = 2;
+/** 3: file sources (image / SVG) gained the optional `proc` / `svg` / `meta` blocks. Version-2 documents load unchanged. */
+export const HALFTONE_VERSION = 3;
 
 /* ───────────── curves ───────────── */
 
@@ -49,9 +50,71 @@ export interface SourceSpec {
   contrast: number; gamma: number; invert: boolean;
   ramp: RampStop[];
   text: string; fontFamily: string; fontWeight: number;
-  /** data URL of an uploaded image / SVG (downscaled by the UI before it is stored) */
+  /** data URL of an uploaded image / SVG. For an SVG this is the sanitised ORIGINAL markup — it is never flattened into a bitmap. */
   imageData: string;
   fit: SourceFit; zoom: number; offsetX: number; offsetY: number;
+  /** File sources only. All optional: a document saved before they existed loads and renders exactly as it did. */
+  proc?: SourceProcessing; svg?: SvgOptions; meta?: SourceMeta;
+}
+
+/* ───────────── file sources: one processing model for raster images and SVG ───────────── */
+
+export type AlphaMode = 'keep' | 'flatten' | 'as-tone';
+export type OutsideMode = 'auto' | 'extend' | 'transparent' | 'white' | 'black';
+export type EdgeMode = 'off' | 'overlay' | 'only';
+export type ScalarFrom = 'luma' | 'alpha' | 'both';
+export type ChannelMix = 'off' | 'luma' | 'red' | 'green' | 'blue' | 'saturation' | 'value' | 'custom';
+export type ExtractMode = 'isolate' | 'remove';
+export type SvgParts = 'all' | 'fill' | 'stroke';
+/** What a source can report at a point, besides its colour: the shared mapping vocabulary of both source families. */
+export type SourceChannel = 'luminance' | 'alpha' | 'red' | 'green' | 'blue' | 'hue' | 'saturation' | 'edge' | 'local' | 'shape';
+
+/** Non-destructive processing of an image or SVG source. The original file is never touched: every value here is applied
+ *  to a derived raster that is cached by (file, settings). Defaults are neutral. */
+export interface SourceProcessing {
+  /** longest edge of the derived raster in px (an SVG is re-rendered at this size, never upscaled from a bitmap) */
+  resolution: number;
+  /** 0…1: average the source over each dot's cell instead of reading one point (0 = point sampling) */
+  cellAverage: number;
+  /** sample-time transform (no re-processing): rotation in degrees about the centre, mirror */
+  rotation: number; flipX: boolean; flipY: boolean;
+  /** crop, % of the source removed on each side. SVG: applied as a new viewBox, so the crop stays vector-sharp */
+  crop: { l: number; t: number; r: number; b: number };
+  /** what lies outside the source (fit = contain, offsets, rotation) */
+  outside: OutsideMode;
+  /** transparency: keep it (cut-outs), flatten onto `background`, or turn coverage into tone (opaque = dark) */
+  alpha: AlphaMode; background: string;
+  /** which value `scalar()` reports (masks, mask routes, size mode "mask") */
+  scalarFrom: ScalarFrom;
+  /** tone */
+  exposure: number; brightness: number; contrast: number; gamma: number;
+  autoLevels: number; autoClip: number;
+  thresholdOn: boolean; threshold: number; thresholdSoft: number; invert: boolean;
+  /** colour */
+  grayscale: number; saturation: number; hue: number;
+  extractOn: boolean; extractHue: number; extractRange: number; extractSoft: number; extractMode: ExtractMode;
+  channel: ChannelMix; weights: [number, number, number];
+  /** detail */
+  blur: number; sharpen: number; sharpenRadius: number; detail: number; detailRadius: number;
+  edgeMode: EdgeMode; edgeAmount: number; edgeRadius: number;
+  /** the shape plane (distance inside / outside the artwork) */
+  shapeFrom: 'auto' | 'alpha' | 'luma'; shapeThreshold: number; shapeRange: number;
+}
+export interface SvgOptions { parts: SvgParts }
+export interface SourceMeta {
+  name: string; type: 'image' | 'svg';
+  /** natural size of the file (SVG: the viewBox) */
+  width: number; height: number;
+  hasAlpha: boolean; bytes: number;
+  /** SVG import report */
+  svg?: SvgReport;
+}
+export interface SvgReport {
+  viewBox: [number, number, number, number]; elements: number; shapes: number; groups: number;
+  hasText: boolean; hasStroke: boolean; hasGradient: boolean; hasFilter: boolean; hasMaskOrClip: boolean; hasImage: boolean;
+  colors: string[];
+  removed: { scripts: number; handlers: number; external: number; foreign: number; animation: number; other: number };
+  warnings: string[];
 }
 
 /* ───────────── tonal mapping ───────────── */
@@ -85,16 +148,19 @@ export interface SizeConfig {
   angle: number; frequency: number; phase: number;
 }
 
-export type RouteSource = 'tone' | 'luminance' | 'alpha' | 'red' | 'green' | 'blue' | 'linear' | 'radial' | 'angular' | 'distance' | 'noise' | 'random' | 'index' | 'mask' | 'pointer' | 'time';
-export type RouteTarget = 'size' | 'shape' | 'rotation' | 'opacity' | 'color' | 'density' | 'position' | 'deformation' | 'visibility';
+export type RouteSource = 'tone' | 'luminance' | 'alpha' | 'red' | 'green' | 'blue' | 'hue' | 'saturation' | 'edge' | 'local' | 'shape'
+  | 'linear' | 'radial' | 'angular' | 'distance' | 'noise' | 'random' | 'index' | 'mask' | 'pointer' | 'time';
+export type RouteTarget = 'size' | 'shape' | 'rotation' | 'opacity' | 'color' | 'density' | 'position' | 'deformation' | 'visibility' | 'spacing' | 'fieldStrength';
 export const ROUTE_SOURCES: { id: RouteSource; label: string }[] = [
   { id: 'tone', label: 'Mapped tone' }, { id: 'luminance', label: 'Source luminance' }, { id: 'alpha', label: 'Source alpha' }, { id: 'red', label: 'Source red' }, { id: 'green', label: 'Source green' }, { id: 'blue', label: 'Source blue' },
+  { id: 'hue', label: 'Source hue' }, { id: 'saturation', label: 'Source saturation' }, { id: 'edge', label: 'Source edge strength' }, { id: 'local', label: 'Source local contrast' }, { id: 'shape', label: 'Shape depth (inside the artwork)' },
   { id: 'linear', label: 'Linear gradient' }, { id: 'radial', label: 'Radial gradient' }, { id: 'angular', label: 'Angular gradient' }, { id: 'distance', label: 'Distance from centre' },
   { id: 'noise', label: 'Noise' }, { id: 'random', label: 'Random per dot' }, { id: 'index', label: 'Pattern index' }, { id: 'mask', label: 'Mask' }, { id: 'pointer', label: 'Pointer position' }, { id: 'time', label: 'Time' },
 ];
 export const ROUTE_TARGETS: { id: RouteTarget; label: string }[] = [
   { id: 'size', label: 'Dot size' }, { id: 'shape', label: 'Shape morph' }, { id: 'rotation', label: 'Rotation' }, { id: 'opacity', label: 'Opacity' }, { id: 'color', label: 'Colour mix' },
-  { id: 'density', label: 'Density' }, { id: 'position', label: 'Position' }, { id: 'deformation', label: 'Deformation' }, { id: 'visibility', label: 'Visibility' },
+  { id: 'density', label: 'Density' }, { id: 'position', label: 'Position' }, { id: 'spacing', label: 'Spacing (push from origin)' }, { id: 'deformation', label: 'Deformation' }, { id: 'visibility', label: 'Visibility' },
+  { id: 'fieldStrength', label: 'Field strength' },
 ];
 export interface Route { id: string; enabled: boolean; source: RouteSource; target: RouteTarget; amount: number; offset: number; invert: boolean; scale: number; angle: number; curve: CurveSpec }
 

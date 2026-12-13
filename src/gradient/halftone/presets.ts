@@ -1,6 +1,7 @@
 import { clone, defaultDoc, hid, inksForMode, normalizeDoc, normalizeLayer, PATTERN_TYPES, SHAPE_TYPES } from './defaults';
 import { mulberry32 } from './math';
 import { UPGRADE_PRESETS } from './presets.upgrade';
+import { REFERENCE_PRESETS } from './presets.reference';
 import { PATTERN_INFO, PATTERN_TYPE_DEFAULTS } from './patterns';
 import type { ColorMode, HalftoneDoc, HalftoneLayer, HalftonePreset, InkConfig, PatternType, RampStop, ShapeType, SourceSpec } from './types';
 
@@ -18,7 +19,7 @@ const posterRamp = ramp('#00aeef', '#2e3192', '#ec008c', '#ed1c24', '#fff200', '
 /** a size block for dots that just touch at full tone */
 const size = (max: number, over: Record<string, unknown> = {}) => ({ max, ...over });
 
-export const PRESET_GROUPS = ['Print & Editorial', 'Geometric', 'Organic', 'Radial & Flow', 'Experimental', 'Fields & Gradients', 'Animated', 'Print', 'Minimal', 'Typography'] as const;
+export const PRESET_GROUPS = ['Print & Editorial', 'Geometric', 'Organic', 'Radial & Flow', 'Experimental', 'Fields & Gradients', 'Animated', 'Print', 'Minimal', 'Typography', 'Image & SVG Looks'] as const;
 
 type P = HalftonePreset;
 const preset = (id: string, name: string, group: (typeof PRESET_GROUPS)[number], blurb: string, layer: Record<string, unknown>, paper?: string): P =>
@@ -160,8 +161,8 @@ const BASE_PRESETS: P[] = [
       animation: { enabled: true, mode: 'continuous', duration: 8, tracks: [{ target: 'wave', amplitude: 360, frequency: 1 }] } }, '#eaf3ff'),
 ];
 
-/** the original presets first (their order and content are frozen — a golden test pins them), then the techniques added by the upgrade */
-export const HALFTONE_PRESETS: P[] = [...BASE_PRESETS, ...UPGRADE_PRESETS];
+/** the original presets first (their order and content are frozen — a golden test pins them), then the techniques added by the upgrade, then the source-independent image / SVG looks */
+export const HALFTONE_PRESETS: P[] = [...BASE_PRESETS, ...UPGRADE_PRESETS, ...REFERENCE_PRESETS];
 
 /* ───────────── applying presets ───────────── */
 
@@ -175,10 +176,39 @@ export function docFromPreset(p: HalftonePreset, base?: Partial<HalftoneDoc>): H
   return doc;
 }
 
-/** Replace one layer's settings with the first layer of a preset, keeping the layer's identity (id, name, visibility, lock). */
+/** a source that holds the user's own picture or SVG */
+export const hasFileData = (s: SourceSpec) => (s.kind === 'image' || s.kind === 'svg') && !!s.imageData;
+const isFileKind = (s: SourceSpec) => s.kind === 'image' || s.kind === 'svg';
+/** a source that is a picture / SVG slot without a file in it (what a saved look carries) */
+const isEmptyFileSlot = (s: SourceSpec) => isFileKind(s) && !s.imageData;
+
+/** A look replaces a look, never the subject it is applied to. The picture or SVG a layer is built from — with its crop, rotation, processing and
+ *  SVG options — is put back onto `next` (main source; a file mask unless the look brings its own; per-ink file sources into the empty file slots of the
+ *  inks at the same position). A look that carries no file of its own (every look saved by the Source-aware panel) works on whichever source the layer
+ *  has, image or SVG. */
+export function carrySubject(next: HalftoneLayer, current: HalftoneLayer): HalftoneLayer {
+  let mapping = next.mapping;
+  if (hasFileData(current.mapping.source) || isEmptyFileSlot(mapping.source)) mapping = { ...mapping, source: clone(current.mapping.source) };
+  // a file mask stays unless the look brings a mask of its own with its own content
+  if (hasFileData(current.mapping.mask.source) && (!mapping.mask.enabled || isEmptyFileSlot(mapping.mask.source))) mapping = { ...mapping, mask: { ...mapping.mask, source: clone(current.mapping.mask.source) } };
+  const inks = next.color.inks.map((ink, i) => { const old = current.color.inks[i]; return old?.source && hasFileData(old.source) && ink.source && isEmptyFileSlot(ink.source) ? { ...ink, source: clone(old.source) } : ink; });
+  return { ...next, mapping, color: { ...next.color, inks } };
+}
+
+/** Replace one layer's settings with the first layer of a preset, keeping the layer's identity (id, name, visibility, lock) and its subject (see carrySubject). */
 export function applyPresetToLayer(layer: HalftoneLayer, p: HalftonePreset): HalftoneLayer {
-  const fresh = normalizeLayer(clone(p.layers[0]));
+  const fresh = carrySubject(normalizeLayer(clone(p.layers[0])), layer);
   return { ...fresh, id: layer.id, name: layer.name, visible: layer.visible, locked: layer.locked, solo: layer.solo, group: layer.group, opacity: layer.opacity, blend: layer.blend };
+}
+
+/** A copy of a layer that is safe to keep as a reusable preset: pictures and SVG text are dropped (they would bloat browser storage and tie the preset
+ *  to one subject), everything that describes the look — including the processing recipe of the source — is kept. */
+export function layerForPreset(layer: HalftoneLayer): HalftoneLayer {
+  const strip = (s: SourceSpec): SourceSpec => (isFileKind(s) ? { ...clone(s), imageData: '', meta: undefined } : clone(s));
+  const copy = clone(layer);
+  copy.mapping = { ...copy.mapping, source: strip(layer.mapping.source), mask: { ...copy.mapping.mask, source: strip(layer.mapping.mask.source) } };
+  copy.color = { ...copy.color, inks: copy.color.inks.map((ink, i) => (layer.color.inks[i]?.source ? { ...ink, source: strip(layer.color.inks[i].source!) } : ink)) };
+  return copy;
 }
 
 /* ───────────── legacy migration ───────────── */

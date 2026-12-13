@@ -398,7 +398,9 @@ export function geometryToSvg(geoms: LayerGeometry[], o: { W: number; H: number;
       layerBody += `<g data-ink="${ii}"${fill}${stroke}${op}${tf}${style ? ` style="${style}"` : ''}${fid ? ` filter="url(#${fid})"` : ''}>${inner}</g>`;
     });
     const lstyle = g.blend !== 'normal' ? ` style="mix-blend-mode:${g.blend}"` : '';
-    body += `<g data-layer="${li}" data-profile="${P}"${g.opacity < 0.995 ? ` opacity="${r2(g.opacity)}"` : ''}${lstyle}>${layerBody}</g>`;
+    // named, editable layers: Illustrator / Figma / Inkscape show the id (or data-name) as the layer name
+    const nm = g.layer.name ?? '', slug = nm.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
+    body += `<g id="${pre}_${slug ? `${slug}_` : 'layer_'}${li}"${nm ? ` data-name="${xmlEscape(nm)}"` : ''} data-layer="${li}" data-profile="${P}"${g.opacity < 0.995 ? ` opacity="${r2(g.opacity)}"` : ''}${lstyle}>${layerBody}</g>`;
   });
   return { defs, body, count, truncated };
 }

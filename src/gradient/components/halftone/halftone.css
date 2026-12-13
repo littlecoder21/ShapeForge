@@ -127,3 +127,17 @@ textarea.ht-input { resize: vertical; font-family: ui-monospace, monospace; font
 .ht-pad-base, .ht-pad-heat { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
 .ht-pad-heat { mix-blend-mode: screen; opacity: .9; }
 .ht-pad-brush { position: absolute; border-radius: 50%; border: 1.5px solid #ffffffd0; box-shadow: 0 0 0 1px #000000a0; transform: translate(-50%, -50%); pointer-events: none; }
+
+/* source: picture / SVG file card, processed preview (checkerboard shows transparency) and layer badges */
+.ht-srcfile { display: flex; gap: 10px; align-items: center; padding: 8px; border-radius: 10px; background: #00000030; border: 1px solid #ffffff14; min-width: 0; }
+.ht-srcprev { flex: none; width: 112px; height: 84px; object-fit: contain; border-radius: 6px; background: repeating-conic-gradient(#ffffff1c 0 25%, #00000045 0 50%) 0 0 / 12px 12px; border: 1px solid #ffffff18; }
+.ht-srcmeta { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; font-size: 12px; }
+.ht-srcmeta b { max-width: 100%; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ht-srcmeta small { font-size: 11px; opacity: .7; }
+.ht-svginfo { display: flex; flex-direction: column; gap: 6px; }
+.ht-svginfo small { font-size: 11px; opacity: .75; }
+.ht-swatches { display: flex; flex-wrap: wrap; gap: 3px; }
+.ht-swatches i { width: 16px; height: 16px; border-radius: 4px; border: 1px solid #ffffff40; }
+.ht-badge { display: inline-block; padding: 0 7px; border-radius: 999px; font-size: 10px; line-height: 16px; background: #ffffff14; }
+.ht-badge.file { background: #8fb4ff33; color: #cfe0ff; }
+@media (max-width: 420px) { .ht-srcprev { width: 88px; height: 66px; } }

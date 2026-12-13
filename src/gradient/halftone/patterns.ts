@@ -127,7 +127,9 @@ const maxRadius = (f: Frame) => Math.max(...[[0, 0], [f.W, 0], [f.W, f.H], [0, f
 
 /* ───────────── lattices ───────────── */
 
-function lattice(pb: Builder, f: Frame, sx: number, sy: number, mode: 'grid' | 'stagger' | 'diamond' | 'iso', cfg: PatternConfig, rowShift: number, tagU = 0) {
+/** `cull` ≥ 0 drops lattice points further than that from the frame. A rotated lattice is walked over the bounding box of the canvas, so without this
+ *  the corners that can never be seen would use up the element cap and a dense 45° screen would be cut off along a diagonal. */
+function lattice(pb: Builder, f: Frame, sx: number, sy: number, mode: 'grid' | 'stagger' | 'diamond' | 'iso', cfg: PatternConfig, rowShift: number, tagU = 0, cull = -1) {
   const b = localBounds(f, Math.max(sx, sy) * 2 + Math.abs(Math.tan(cfg.skew * DEG)) * (f.W + f.H));
   const tanSkew = Math.tan(cfg.skew * DEG);
   const j0 = Math.floor(b.y0 / sy) - 1, j1 = Math.ceil(b.y1 / sy) + 1;
@@ -145,6 +147,7 @@ function lattice(pb: Builder, f: Frame, sx: number, sy: number, mode: 'grid' | '
       }
       const lx = i * sx + shift + j * sy * tanSkew, ly = j * sy;
       const [x, y] = toWorld(f, lx, ly);
+      if (cull >= 0 && (x < -cull || x > f.W + cull || y < -cull || y > f.H + cull)) continue;
       pb.push(x, y, pitch, ang, tagU || (ly - b.y0) / Math.max(1, b.y1 - b.y0));
     }
   }
@@ -386,13 +389,13 @@ function core(cfg: PatternConfig, ctx: PatternContext, sx: number, sy: number, r
   const rot = Math.atan2(frame.sin, frame.cos);
   const sub = Math.max(1, cfg.subdivision);
   switch (type) {
-    case 'square': lattice(pb, frame, sx / sub, sx / sub, 'grid', { ...cfg, skew: 0 }, 0); break;
-    case 'rect': lattice(pb, frame, sx / sub, sy / sub, 'grid', { ...cfg, skew: 0 }, 0); break;
-    case 'rotated': lattice(pb, frame, sx / sub, sx / sub, 'grid', cfg, 0); break;
-    case 'staggered': lattice(pb, frame, sx / sub, sy / sub, 'stagger', { ...cfg, skew: 0 }, cfg.stagger); break;
-    case 'hex': lattice(pb, frame, sx / sub, (sx / sub) * (SQ3 / 2), 'stagger', { ...cfg, skew: 0 }, 0.5); break;
-    case 'diamond': lattice(pb, frame, sx / sub, sy / sub, 'diamond', { ...cfg, skew: 0 }, 0); break;
-    case 'isometric': lattice(pb, frame, sx / sub, (sx / sub) * (SQ3 / 2), 'iso', { ...cfg, skew: 0 }, 0); break;
+    case 'square': lattice(pb, frame, sx / sub, sx / sub, 'grid', { ...cfg, skew: 0 }, 0, 0, margin); break;
+    case 'rect': lattice(pb, frame, sx / sub, sy / sub, 'grid', { ...cfg, skew: 0 }, 0, 0, margin); break;
+    case 'rotated': lattice(pb, frame, sx / sub, sx / sub, 'grid', cfg, 0, 0, margin); break;
+    case 'staggered': lattice(pb, frame, sx / sub, sy / sub, 'stagger', { ...cfg, skew: 0 }, cfg.stagger, 0, margin); break;
+    case 'hex': lattice(pb, frame, sx / sub, (sx / sub) * (SQ3 / 2), 'stagger', { ...cfg, skew: 0 }, 0.5, 0, margin); break;
+    case 'diamond': lattice(pb, frame, sx / sub, sy / sub, 'diamond', { ...cfg, skew: 0 }, 0, 0, margin); break;
+    case 'isometric': lattice(pb, frame, sx / sub, (sx / sub) * (SQ3 / 2), 'iso', { ...cfg, skew: 0 }, 0, 0, margin); break;
 
     case 'radial': {
       const spokes = Math.max(1, cfg.arms), phase = cfg.phase * DEG + rot;
@@ -638,9 +641,9 @@ function core(cfg: PatternConfig, ctx: PatternContext, sx: number, sy: number, r
       break;
     }
     case 'dual-grid': {
-      lattice(pb, frame, sx, sx, 'grid', { ...cfg, skew: 0 }, 0, 0.001);
+      lattice(pb, frame, sx, sx, 'grid', { ...cfg, skew: 0 }, 0, 0.001, margin);
       const a2 = rot + cfg.dualAngle * DEG;
-      lattice(pb, { ...frame, cos: Math.cos(a2), sin: Math.sin(a2) }, sx * cfg.dualScale, sx * cfg.dualScale, 'grid', { ...cfg, skew: 0 }, 0, 0.999);
+      lattice(pb, { ...frame, cos: Math.cos(a2), sin: Math.sin(a2) }, sx * cfg.dualScale, sx * cfg.dualScale, 'grid', { ...cfg, skew: 0 }, 0, 0.999, margin);
       break;
     }
     case 'interference': {
@@ -696,7 +699,7 @@ function core(cfg: PatternConfig, ctx: PatternContext, sx: number, sy: number, r
       const k = Math.max(2, cfg.axes);
       for (let a = 0; a < k && !pb.full; a++) {
         const ang = rot + (a * Math.PI) / k;
-        lattice(pb, { ...frame, cos: Math.cos(ang), sin: Math.sin(ang) }, sx, sy, 'grid', { ...cfg, skew: 0 }, 0, (a + 1) / (k + 1));
+        lattice(pb, { ...frame, cos: Math.cos(ang), sin: Math.sin(ang) }, sx, sy, 'grid', { ...cfg, skew: 0 }, 0, (a + 1) / (k + 1), margin);
       }
       break;
     }

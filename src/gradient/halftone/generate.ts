@@ -8,6 +8,7 @@ import { PATTERN_INFO, type PointSet } from './patterns';
 import { createRegionField, neutralRegion } from './regions';
 import { createWarp } from './warp';
 import { createSampler, rasterVersion, type Sampler, type SourceRaster } from './sources';
+import { dataFingerprint } from './sourceProc';
 import type { HalftoneDoc, HalftoneLayer, HTBlend, InkConfig, PatternConfig, Route, ShapeType, ToneConfig } from './types';
 
 /* ═══════════ Generator ═══════════
@@ -123,7 +124,7 @@ const pointCache = new Map<string, PointSet>();
 const POINT_CACHE_LIMIT = 12;
 /** how often the layout stage was rebuilt vs reused (read by the tests, and handy when tuning performance) */
 export const pointCacheStats = { builds: 0, hits: 0 };
-function stableJson(v: unknown): string { return JSON.stringify(v, (k, x) => (k === 'imageData' ? (typeof x === 'string' ? x.length : 0) : x)); }
+function stableJson(v: unknown): string { return JSON.stringify(v, (k, x) => (k === 'imageData' ? (typeof x === 'string' ? dataFingerprint(x) : 0) : x)); }
 
 /* ───────────── per-layer generation ───────────── */
 
@@ -163,8 +164,10 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
   const unitIsCell = sizeCfg.unit === 'cell';
   const maxExtent = Math.max(shape.width, shape.height, 0.05);
   const maxDisp = adv.maxDisplace;
-  const moveRoutes = routes.filter(r => r.target === 'position');
-  const otherRoutes = routes.filter(r => r.target !== 'position');
+  // routes that act BEFORE the source is read (they move or scale what is about to be sampled) vs. the rest
+  const moveRoutes = routes.filter(r => r.target === 'position' || r.target === 'spacing');
+  const fieldRoutes = routes.filter(r => r.target === 'fieldStrength');
+  const otherRoutes = routes.filter(r => r.target !== 'position' && r.target !== 'spacing' && r.target !== 'fieldStrength');
   const modTargets = new Set(['size', 'spacing', 'rotation', 'position', 'opacity', 'shape', 'color', 'density', 'deformation']);
 
   // ── upgrade stages: regions (per-position overrides), the warp stack, shape behaviour ──
@@ -188,16 +191,18 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
   let freqMod = 0;
   if (modsOn) { const r = newModResult(); evalModulation(layer.modulation, ox0, oy0, W, H, time, ox0, oy0, fieldEval, r, new Set(['frequency'])); freqMod = r.frequency; }
 
-  const routeCtx = { t: 0, h: 0, u: 0, sampler: layerSampler as Sampler };
+  const routeCtx = { t: 0, h: 0, u: 0, fp: 0, sampler: layerSampler as Sampler };
   const routeValue = (r: Route, px: number, py: number): number => {
     let s = 0.5;
     switch (r.source) {
       case 'tone': s = routeCtx.t; break;
       case 'luminance': case 'alpha': case 'red': case 'green': case 'blue': {
-        routeCtx.sampler.color(px, py, tmpCol);
+        routeCtx.sampler.color(px, py, tmpCol, routeCtx.fp);
         s = r.source === 'luminance' ? luminance(tmpCol[0], tmpCol[1], tmpCol[2]) : r.source === 'alpha' ? tmpCol[3] : tmpCol[r.source === 'red' ? 0 : r.source === 'green' ? 1 : 2] / 255;
         break;
       }
+      // the rest of the shared source vocabulary: the same names work for an image, an SVG and a procedural source
+      case 'hue': case 'saturation': case 'edge': case 'local': case 'shape': s = routeCtx.sampler.value(px, py, r.source, routeCtx.fp); break;
       case 'linear': { const a = r.angle * DEG, c = Math.cos(a), sn = Math.sin(a), len = Math.abs(W * c) + Math.abs(H * sn) || 1; s = clamp(((px - W / 2) * c + (py - H / 2) * sn) / len + 0.5); break; }
       case 'radial': s = clamp(Math.hypot(px - ox0, py - oy0) / originR); break;
       case 'angular': s = (Math.atan2(py - oy0, px - ox0) + Math.PI) / TAU; break;
@@ -228,10 +233,11 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
     };
     const info = PATTERN_INFO[pat.type];
     const inkAdj: InkAdjust = { contrast: ink.contrast, gamma: ink.gamma, threshold: ink.threshold, curve: ink.curve };
-    const toneAt = (x: number, y: number): number => {
-      sampler.color(x, y, tmpCol);
+    const toneAt = (x: number, y: number, fp = 0): number => {
+      sampler.color(x, y, tmpCol, fp);
       return mapTone(channelValue(ink, tmpCol[0], tmpCol[1], tmpCol[2], tmpCol[3]), tone, inkAdj);
     };
+    const layoutFp = Math.max(1, Math.min(layer.pattern.spacingX * ink.spacing, layer.pattern.spacingY * ink.spacing));
 
     const density = createDensityEngine(layer.density, {
       W, H, tone: toneAt,
@@ -242,7 +248,7 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
     const needsFlow = pat.type === 'vector-field' || composeSrcs.some(c => c.type === 'vector-field');
     const ctx = {
       W, H, maxElements: share,
-      weight: usesToneAny ? (pat.invert ? (x: number, y: number) => 1 - toneAt(x, y) : toneAt) : undefined,
+      weight: usesToneAny ? (pat.invert ? (x: number, y: number) => 1 - toneAt(x, y, layoutFp) : (x: number, y: number) => toneAt(x, y, layoutFp)) : undefined,
       flow: fieldEval.enabled ? (x: number, y: number) => fieldEval.vectorAt(x, y) : undefined,
       warp,
     };
@@ -305,6 +311,15 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
 
       // fields + modulation + position routes (displacement happens before the source is sampled)
       if (fieldEval.enabled) fieldEval.eval(x0, y0, pitch, fr);
+      routeCtx.fp = pitch;
+      if (fieldRoutes.length && fieldEval.enabled) {
+        routeCtx.h = h2; routeCtx.u = points.u[i];
+        if (fieldRoutes.some(r => r.source === 'tone')) routeCtx.t = toneAt(x0, y0, pitch);
+        let fm = 1;
+        for (const r of fieldRoutes) fm += r.amount * (routeValue(r, x0, y0) - 0.5) * 2;
+        fm = clamp(fm, 0, 3);
+        fr.px *= fm; fr.py *= fm; fr.size *= fm; fr.rot *= fm; fr.opacity *= fm; fr.shape *= fm; fr.deform *= fm; fr.density *= fm; fr.colorMix = clamp(fr.colorMix * fm); fr.distort *= fm;
+      }
       if (modsOn) evalModulation(layer.modulation, x0, y0, W, H, time, ox0, oy0, fieldEval, mr, modTargets);
       let dx = fr.px, dy = fr.py;
       if (density?.spacingAt) { density.spacingAt(x0, y0, pitch, spOut); dx += spOut[0]; dy += spOut[1]; }
@@ -313,9 +328,11 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
       if (mr.spacing) { dx += (x0 - ox0) * mr.spacing * 0.2; dy += (y0 - oy0) * mr.spacing * 0.2; }
       if (moveRoutes.length) {
         routeCtx.h = h2; routeCtx.u = points.u[i];
-        if (moveRoutes.some(r => r.source === 'tone')) routeCtx.t = toneAt(x0, y0);
+        if (moveRoutes.some(r => r.source === 'tone')) routeCtx.t = toneAt(x0, y0, pitch);
         for (const r of moveRoutes) {
-          const a = r.angle * DEG, mag = (routeValue(r, x0, y0) - 0.5) * 2 * r.amount * pitch * 2;
+          const v = routeValue(r, x0, y0);
+          if (r.target === 'spacing') { const m = (v - 0.5) * 2 * r.amount * 0.2; dx += (x0 - ox0) * m; dy += (y0 - oy0) * m; continue; }
+          const a = r.angle * DEG, mag = (v - 0.5) * 2 * r.amount * pitch * 2;
           dx += Math.cos(a) * mag; dy += Math.sin(a) * mag;
         }
       }
@@ -370,11 +387,11 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
       const x = x0 + dx, y = y0 + dy;
 
       // tonal mapping at the element's actual position
-      sampler.color(x, y, col);
+      sampler.color(x, y, col, pitch);
       const rr = col[0], gg = col[1], bb = col[2];
       let t = mapTone(channelValue(ink, rr, gg, bb, col[3]), tone, inkAdj);
       if (regionField && rv.tone) t = clamp(t + rv.tone);
-      routeCtx.t = t; routeCtx.h = h2; routeCtx.u = points.u[i];
+      routeCtx.t = t; routeCtx.h = h2; routeCtx.u = points.u[i]; routeCtx.fp = pitch;
 
       // routes (source → target)
       let routeSize = 0, routeRot = 0, routeOpacity = 1, routeDensity = 1, routeMorph = 0, routeDeform = 0, routeHue = 0, routeVis = 1;
@@ -580,7 +597,7 @@ function layerKey(layer: HalftoneLayer, doc: HalftoneDoc, o: GenerateOptions): s
   const inks = new Set<unknown>(layer.color.inks);
   const json = JSON.stringify(layer, function (this: unknown, k, v) {
     if (typeof v !== 'object' && (this === layer ? CHEAP_LAYER.has(k) : inks.has(this) && CHEAP_INK.has(k))) return undefined;
-    return k === 'imageData' ? (typeof v === 'string' ? v.length : 0) : v;
+    return k === 'imageData' ? (typeof v === 'string' ? dataFingerprint(v) : 0) : v;
   });
   const trailKey = layer.pointerEffect.style === 'trailfx' ? o.trailKey ?? 0 : '';
   return `${json}|${doc.seed}|${o.W}x${o.H}|${isTimeDependent(layer) ? o.time.toFixed(3) : 0}|${usesPointer(layer) ? `${o.pointer.x.toFixed(1)},${o.pointer.y.toFixed(1)}` : ''}|${trailKey}|${o.sourceKey ?? ''}|${o.draft ? 1 : 0}|${rasterVersion()}`;

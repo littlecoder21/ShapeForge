@@ -1,13 +1,13 @@
-import { useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Copy, Plus, Shuffle, Trash2, Upload } from 'lucide-react';
+import { ChevronDown, ChevronUp, Copy, Plus, Shuffle, Trash2 } from 'lucide-react';
 import { ColorInput } from '../ui';
 import { defaultField, defaultRoute, FIELD_TARGET_IDS } from '../../halftone/defaults';
-import { readSourceFile } from '../../halftone/rasterLoader';
+import { isSvgDataUrl } from '../../halftone/svgSafe';
 import {
   FIELD_TARGETS, FIELD_TYPES, ROUTE_SOURCES, ROUTE_TARGETS, SIZE_MODES, SOURCE_KINDS,
   type FieldConfig, type FieldType, type RampStop, type Route, type SizeConfig, type SourceKind, type SourceSpec, type ToneConfig,
 } from '../../halftone/types';
 import CurveEditor from './CurveEditor';
+import { SourceFileControls, SourceSummary } from './SourcePanel';
 import { Group, Note, Num, Pick, TextField, Tog, opts, type HT } from './kit';
 
 /* ═══════════ Gradient ramp (stops) ═══════════ */
@@ -35,17 +35,13 @@ const RADIAL_KINDS: SourceKind[] = ['radial', 'diamond', 'square', 'shape'];
 const NOISE_KINDS: SourceKind[] = ['noise', 'ridged', 'cellular'];
 const PERIODIC: SourceKind[] = ['checker', 'stripes', 'waves', 'plaid'];
 
-export function SourceEditor({ src, onChange, adv, disabled, hideRamp }: { src: SourceSpec; onChange: (p: Partial<SourceSpec>, key?: string) => void; adv: boolean; disabled?: boolean; hideRamp?: boolean }) {
-  const file = useRef<HTMLInputElement>(null);
-  const [error, setError] = useState('');
+export function SourceEditor({ src, onChange, adv, disabled, hideRamp, openSource }: { src: SourceSpec; onChange: (p: Partial<SourceSpec>, key?: string) => void; adv: boolean; disabled?: boolean; hideRamp?: boolean; openSource?: () => void }) {
   const k = src.kind, key = (n: string) => `ht:src:${n}`;
-  const upload = async (f: File | undefined) => {
-    if (!f) return;
-    try { setError(''); onChange({ imageData: await readSourceFile(f), kind: f.type === 'image/svg+xml' || /\.svg$/i.test(f.name) ? 'svg' : k === 'svg' ? 'svg' : 'image' }); } catch (e) { setError(e instanceof Error ? e.message : 'Could not read that file'); }
-  };
   const fileKind = k === 'image' || k === 'svg';
+  // a stored picture cannot be read as an SVG (or the other way round): switching between the two asks for the matching file
+  const setKind = (kind: SourceKind) => (((kind === 'image' || kind === 'svg') && src.imageData && isSvgDataUrl(src.imageData) !== (kind === 'svg')) ? onChange({ kind, imageData: '', meta: undefined }) : onChange({ kind }));
   return <div className="ht-stack">
-    <Pick label="Source" value={k} options={SOURCE_KINDS} groups onChange={kind => onChange({ kind })} />
+    <Pick label="Source" value={k} options={SOURCE_KINDS} groups onChange={setKind} />
 
     {k === 'constant' && <Num label="Value" value={src.value} min={0} max={1} step={0.01} def={0.5} onChange={value => onChange({ value }, key('value'))} />}
     {k === 'linear' && <>
@@ -81,17 +77,9 @@ export function SourceEditor({ src, onChange, adv, disabled, hideRamp }: { src: 
       <Pick label="Font" value={src.fontFamily || FONTS[0][0]} options={FONTS.map(([id, label]) => ({ id, label }))} onChange={fontFamily => onChange({ fontFamily })} />
       <Num label="Weight" value={src.fontWeight} min={100} max={900} step={100} def={800} onChange={fontWeight => onChange({ fontWeight })} />
     </>}
-    {fileKind && <>
-      <input ref={file} type="file" accept={k === 'svg' ? 'image/svg+xml,.svg' : 'image/*,.svg'} hidden onChange={e => { void upload(e.target.files?.[0]); e.target.value = ''; }} />
-      <button type="button" className="btn" disabled={disabled} onClick={() => file.current?.click()}><Upload />{src.imageData ? 'Replace file' : k === 'svg' ? 'Choose SVG file' : 'Choose image / depth map'}</button>
-      {!src.imageData && <Note tone="warn">No file yet — a flat grey is used until you choose one.</Note>}
-      {src.imageData && <img className="ht-preview-img" src={src.imageData} alt="Source preview" />}
-      {error && <Note tone="warn">{error}</Note>}
-      <Pick label="Fit" value={src.fit} options={[{ id: 'cover', label: 'Cover' }, { id: 'contain', label: 'Contain' }, { id: 'stretch', label: 'Stretch' }]} onChange={fit => onChange({ fit })} />
-      {adv && <><Num label="Zoom" value={src.zoom} min={0.2} max={6} step={0.01} def={1} onChange={zoom => onChange({ zoom }, key('zoom'))} />
-        <Num label="Offset X" value={src.offsetX} min={-100} max={100} step={0.5} unit="%" def={0} onChange={offsetX => onChange({ offsetX }, key('ox'))} />
-        <Num label="Offset Y" value={src.offsetY} min={-100} max={100} step={0.5} unit="%" def={0} onChange={offsetY => onChange({ offsetY }, key('oy'))} /></>}
-    </>}
+    {fileKind && (openSource
+      ? <SourceSummary spec={src} onOpen={openSource} />
+      : <SourceFileControls spec={src} want={k === 'svg' ? 'svg' : 'image'} onChange={onChange} disabled={disabled} advanced={adv} />)}
 
     {k !== 'constant' && !hideRamp && !(fileKind && !adv) && <RampEditor ramp={src.ramp} onChange={ramp => onChange({ ramp }, key('ramp'))} title={fileKind ? 'Tone remap (dark → light)' : 'Colour ramp (what each position looks like)'} />}
     {adv && k !== 'constant' && <>
@@ -121,7 +109,7 @@ function RouteCard({ r, onChange, onRemove, adv, disabled }: { r: Route; onChang
   </div>;
 }
 
-export function MappingSection({ ht, adv }: { ht: HT; adv: boolean }) {
+export function MappingSection({ ht, adv, openSource }: { ht: HT; adv: boolean; openSource?: () => void }) {
   const { sub, patchMap, editSub } = ht, m = sub.mapping;
   const tone = m.tone, size = m.size;
   const setTone = (p: Partial<ToneConfig>) => patchMap('tone', p);
@@ -131,7 +119,7 @@ export function MappingSection({ ht, adv }: { ht: HT; adv: boolean }) {
 
   return <div className="ht-sec" data-testid="ht-mapping">
     <Group title="Source — what decides the dot size" hint={m.source.kind}>
-      <SourceEditor src={m.source} adv={adv} disabled={ht.locked} onChange={(p, key) => patchMap('source', p, key)} />
+      <SourceEditor src={m.source} adv={adv} disabled={ht.locked} openSource={openSource} onChange={(p, key) => patchMap('source', p, key)} />
     </Group>
 
     <Group title="Dot size">

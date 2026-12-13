@@ -3,17 +3,21 @@ import { ChevronDown, ChevronUp, Copy, Download, Eye, EyeOff, Lock, Plus, Rotate
 import { Seg } from '../../../shared/controls';
 import { clone, cloneLayerWithFreshIds, defaultLayer } from '../../halftone/defaults';
 import { generateDoc } from '../../halftone/generate';
-import { exportDocJson, exportLayerJson, importHalftoneJson, randomizeLayer } from '../../halftone/presets';
+import { carrySubject, exportDocJson, exportLayerJson, importHalftoneJson, randomizeLayer } from '../../halftone/presets';
+import { describeExport } from '../../halftone/exportReport';
 import { PATTERN_INFO } from '../../halftone/patterns';
 import { HALFTONE_CSS_ELEMENT_LIMIT, HALFTONE_SVG_ELEMENT_LIMIT, halftonePng, halftoneSvgFile } from '../../halftone/bridge';
 import { rasterizeMeshLayer } from '../../engine/meshField';
 import { EXPORT_PROFILES, HT_BLENDS, type HalftoneLayer } from '../../halftone/types';
+import { AddSourceObject } from './SourcePanel';
 import { Group, Note, Num, Pick, TextField, Tog, download, opts, type HT } from './kit';
 
 /* ═══════════ Layers section ═══════════ */
 
 let clipboard: HalftoneLayer | null = null;   // "copy settings" survives switching layers and projects within the session
-const KEEP = (from: HalftoneLayer, to: HalftoneLayer): HalftoneLayer => ({ ...clone(from), id: to.id, name: to.name, visible: to.visible, locked: to.locked, solo: to.solo, group: to.group });
+/** pasting settings or resetting changes the LOOK of a layer; the picture or SVG it is built from stays (see carrySubject) */
+const KEEP = (from: HalftoneLayer, to: HalftoneLayer): HalftoneLayer => carrySubject({ ...clone(from), id: to.id, name: to.name, visible: to.visible, locked: to.locked, solo: to.solo, group: to.group }, to);
+const sourceTag = (l: HalftoneLayer) => (l.mapping.source.kind === 'image' ? 'Image' : l.mapping.source.kind === 'svg' ? 'SVG' : 'Generated');
 let seedCounter = Date.now() % 100000;
 
 export function LayersSection({ ht }: { ht: HT }) {
@@ -33,7 +37,7 @@ export function LayersSection({ ht }: { ht: HT }) {
     <div className="ht-list" role="list" aria-label="Halftone layers">
       {[...layers].reverse().map(l => <div key={l.id} role="listitem" className={`ht-lrow ${l.id === sub.id ? 'sel' : ''} ${!l.visible || (soloActive && !l.solo) ? 'dim' : ''}`}>
         <button type="button" className="ht-lname" onClick={() => select(l.id)} aria-pressed={l.id === sub.id}>
-          <b>{l.name}</b><small>{l.group ? `${l.group} · ` : ''}{PATTERN_INFO[l.pattern.type].label}</small>
+          <b>{l.name}</b><small><span className={`ht-badge ${l.mapping.source.kind === 'image' || l.mapping.source.kind === 'svg' ? 'file' : ''}`}>{sourceTag(l)}</span> · {l.group ? `${l.group} · ` : ''}{PATTERN_INFO[l.pattern.type].label}</small>
         </button>
         <button type="button" className={`ht-ic ${l.solo ? 'on' : ''}`} onClick={() => at(l.id, { solo: !l.solo })} aria-pressed={l.solo} aria-label={`Solo ${l.name}`} title="Solo">S</button>
         <button type="button" className="ht-ic" onClick={() => at(l.id, { visible: !l.visible })} aria-pressed={l.visible} aria-label={l.visible ? `Hide ${l.name}` : `Show ${l.name}`}>{l.visible ? <Eye /> : <EyeOff />}</button>
@@ -48,6 +52,7 @@ export function LayersSection({ ht }: { ht: HT }) {
       <button type="button" className="btn small" onClick={() => move(-1)} disabled={idx <= 0} aria-label="Move layer down"><ChevronDown />Down</button>
       <button type="button" className="btn small danger" onClick={remove} disabled={layers.length <= 1}><Trash2 />Delete</button>
     </div>
+    <div className="btn-row"><AddSourceObject ht={ht} label="Add image / SVG object" /></div>
 
     <Group title="Selected layer">
       <TextField label="Name" value={sub.name} onCommit={name => editSub(s => ({ ...s, name: name.trim() || s.name }))} />
@@ -71,7 +76,7 @@ export function LayersSection({ ht }: { ht: HT }) {
         <button type="button" className="btn small" onClick={() => { clipboard = clone(sub); setHasClip(true); announce('Layer settings copied'); }}><Copy />Copy settings</button>
         <button type="button" className="btn small" disabled={!hasClip || sub.locked} onClick={() => { if (clipboard) { const src = clipboard; editSub(s => KEEP(src, s)); announce('Layer settings pasted'); } }}>Paste settings</button>
         <button type="button" className="btn small" disabled={sub.locked} onClick={() => { editSub(s => KEEP(defaultLayer(), s)); announce('Layer reset'); }}><RotateCcw />Reset</button>
-        <button type="button" className="btn small" disabled={sub.locked} onClick={() => { const seed = (seedCounter += 7919); editSub(s => ({ ...randomizeLayer(seed, { id: s.id, name: s.name }), visible: s.visible, locked: s.locked, solo: s.solo, group: s.group })); }}><Shuffle />Randomize</button>
+        <button type="button" className="btn small" disabled={sub.locked} onClick={() => { const seed = (seedCounter += 7919); editSub(s => carrySubject({ ...randomizeLayer(seed, { id: s.id, name: s.name }), visible: s.visible, locked: s.locked, solo: s.solo, group: s.group }, s)); }}><Shuffle />Randomize</button>
       </div>
       <Note>Locked layers ignore every edit, including the canvas handles. Solo shows only the soloed layers.</Note>
     </Group>
@@ -150,6 +155,10 @@ export function AdvancedSection({ ht }: { ht: HT }) {
       {message && <Note tone="warn">{message}</Note>}
     </Group>
 
+    <Group title="What the export contains" hint="vector vs raster">
+      {describeExport(doc, { dots: stats.count, capped: stats.capped, svgLimit: HALFTONE_SVG_ELEMENT_LIMIT }).map(line => <Note key={line.text} tone={line.tone === 'warn' ? 'warn' : undefined}>{line.text}</Note>)}
+    </Group>
+
     <Group title="JSON">
       <div className="btn-row">
         <button type="button" className="btn small" onClick={() => download('halftone-studio.json', exportDocJson(doc, sub.name))}><Download />Export all layers</button>
@@ -162,7 +171,7 @@ export function AdvancedSection({ ht }: { ht: HT }) {
     </Group>
 
     <Group title="Danger zone">
-      <button type="button" className="btn small danger" onClick={() => { editDoc(d => ({ ...d, layers: d.layers.map(l => (l.id === d.selected ? { ...defaultLayer(), id: l.id, name: l.name } : l)) })); announce('Layer reset to defaults'); }}><RotateCcw />Reset selected layer</button>
+      <button type="button" className="btn small danger" onClick={() => { editDoc(d => ({ ...d, layers: d.layers.map(l => (l.id === d.selected ? carrySubject({ ...defaultLayer(), id: l.id, name: l.name }, l) : l)) })); announce('Layer look reset to defaults (its picture or SVG is kept)'); }}><RotateCcw />Reset selected layer</button>
       <button type="button" className="btn small danger" onClick={() => editDoc(d => { const l = defaultLayer(); return { ...d, layers: [l], selected: l.id, paper: { enabled: true, color: '#f7f4ec' }, time: 0 }; })}><RotateCcw />Reset everything</button>
     </Group>
   </div>;
