@@ -2,6 +2,7 @@ import { effectDefs, layerCss, layerInnerHtml, ordinalNames, selectorFor, sizeDe
 import { outputOf, type GradientProject } from './model';
 import { meshFieldScript } from './meshFieldExport';
 import { netScript } from '../net/netExport';
+import { halftoneScript } from '../halftone/exportStandalone';
 import { BG_ATTRIBUTE, OVERLAY_ATTRIBUTE, backgroundRootCss, backgroundStageCss, overlayRootCss } from './backgroundOutput';
 
 /* ═══════════════════════════ Scaled-stage output ═══════════════════════════
@@ -84,17 +85,17 @@ export function buildStageRuntime(rootSelector: string, canvasWidth: number): st
 }
 
 /** Same layers, names and per-layer CSS as `layeredOutput`, wrapped in the scaled stage. */
-export function stagedLayeredOutput(project: GradientProject, build: { background?: boolean; overlay?: boolean } = {}) {
+export function stagedLayeredOutput(project: GradientProject, build: { background?: boolean; overlay?: boolean; halftoneCode?: boolean } = {}) {
   const out = outputOf(project), root = selectorFor(project), prefix = cssIdentifier(out.layerPrefix.trim(), 'layer');
   const names = ordinalNames(project, prefix, root.scope);
-  const options: LayeredOptions = { rootSel: root.sel, names, pretty: true, comments: out.comments };
+  const options: LayeredOptions = { rootSel: root.sel, names, pretty: true, comments: out.comments, halftoneCode: build.halftoneCode };
   const visible = project.layers.filter(l => l.visible);
   const { w, h } = project.canvas;
   const defs = effectDefs(project, names);
   const anyAnim = visible.some(l => l.anim.enabled && l.anim.tracks.length);
   const stage = `${root.sel} > [${STAGE_ATTRIBUTE}]`;
 
-  const rows = [...visible].reverse().map(l => `    <i class="${prefix} ${names.cls(l)}">${layerInnerHtml(l, project)}</i>`);
+  const rows = [...visible].reverse().map(l => `    <i class="${prefix} ${names.cls(l)}">${layerInnerHtml(l, project, undefined, 1, build.halftoneCode)}</i>`);
   const placement = build.background ? ` ${BG_ATTRIBUTE}` : build.overlay ? ` ${OVERLAY_ATTRIBUTE}` : '';
   const html = `<div ${root.attr}${placement} aria-hidden="true">\n  <div ${STAGE_ATTRIBUTE}>\n${rows.join('\n')}${defs ? `\n    <svg width="0" height="0" style="position:absolute"><defs>${defs}</defs></svg>` : ''}\n  </div>\n</div>`;
 
@@ -128,7 +129,7 @@ export function stagedLayeredOutput(project: GradientProject, build: { backgroun
     ...(anyAnim ? [`${comment('Respect reduced-motion preferences')}@media (prefers-reduced-motion: reduce) {\n  ${root.sel} .${prefix} { animation: none; }\n}`] : []),
   ].filter(Boolean).join('\n\n');
 
-  const fieldScript = [meshFieldScript(project), netScript(project)].filter(Boolean).join('\n\n');
+  const fieldScript = [meshFieldScript(project), netScript(project), build.halftoneCode ? halftoneScript(project) : ''].filter(Boolean).join('\n\n');
   // Section embeds compute their scale in CSS, so only a live mesh-field repaint (if any) needs a script.
   const runtime = [sectionLayer ? '' : buildStageRuntime(root.sel, w), fieldScript].filter(Boolean).join('\n\n');
   return {

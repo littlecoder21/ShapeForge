@@ -12,6 +12,7 @@ import { curveProgress, isShapedTransition, smoothedRamp, stopRgba } from './ram
 import { textureDataUri, textureLayerDataUri, textureOverlay } from './textures';
 import { textMaskDataUri } from './text';
 import { halftoneBake, usesHalftone } from '../halftone/bridge';
+import { halftoneCanvasCss, halftoneCanvasHtml, halftoneScript, usesAnimatedHalftone } from '../halftone/exportStandalone';
 import { usesNet } from '../net/bridge';
 import { netBakeUri, netNodeFxMaskUri } from '../net/canvas';
 import { netCanvasCss, netCanvasHtml, netScript, usesNetCode } from '../net/netExport';
@@ -281,6 +282,8 @@ export interface LayeredOptions {
   names: Names;
   /** live preview: skip heavy baked images that a canvas paints instead (halftone) */
   live?: boolean;
+  /** Code export: animated halftones are painted by the standalone renderer runtime. */
+  halftoneCode?: boolean;
   /** print neatly (multi-line stops, comments). The live preview uses compact output. */
   pretty?: boolean; comments?: boolean;
 }
@@ -294,10 +297,11 @@ export function layerCss(layer: GradientLayer, project: GradientProject, o: Laye
   if (bleed > 0) decls.push(`inset: -${r2(bleed * 100, 1)}%`);
   // grid mesh exported as code: the layer holds a <canvas> that the page script paints, so it has no background image of its own
   const netCode = !o.live && usesNetCode(layer, project);
+  const halftoneCode = !o.live && o.halftoneCode && usesAnimatedHalftone(layer);
   const netFx = usesNet(layer) ? netFxOf(layer.net!) : null;
   const nodeEffects = netFx?.scope === 'nodes';
   const nodeTexture = netFx?.scope === 'nodes';
-  const items = layerImages(layer, project, { cls: key, live: o.live, netCode });
+  const items = halftoneCode ? [{ text: 'none', label: 'Halftone (animated canvas)' }] : layerImages(layer, project, { cls: key, live: o.live, netCode });
   const meshCtx = layer.type === 'mesh' ? makeCtx(layer, project, { cls: key }) : null;
   if (layer.type === 'mesh' && layer.mesh.base && !layer.text) decls.push(`background-color: ${layer.mesh.base}`);
   decls.push('contain: layout');
@@ -316,7 +320,7 @@ export function layerCss(layer: GradientLayer, project: GradientProject, o: Laye
   const texture = layer.texture.enabled ? textureOverlay(layer.texture) : undefined;
   if (texture?.rotation) decls.push('overflow: hidden');
   if (layer.solidColor !== undefined && !layer.text) decls.push(`background-color: ${layer.solidColor}`);
-  else if (layer.text || netCode) decls.push('background-image: none');
+  else if (layer.text || netCode || halftoneCode) decls.push('background-image: none');
   else if (layer.type !== 'mesh' && o.pretty) decls.push(`background-image:\n${items.map((it, i) => `${o.comments && items.length > 1 ? `    /* ${i + 1} · ${it.label} */\n` : ''}    ${it.parts ? formatGradient(it.parts, '    ') : it.text}`).join(',\n')}`);
   else if (layer.type !== 'mesh') decls.push(`background-image: ${items.map(i => i.text).join(', ')}`);
   if (usesHalftone(layer) || (usesNet(layer) && !netCode)) {
@@ -338,6 +342,7 @@ export function layerCss(layer: GradientLayer, project: GradientProject, o: Laye
   const head = o.pretty && o.comments ? `/* ${cls.replace(/^.*-(\d+)$/, '$1')} · ${layer.name}${bleed > 0 ? ' (blurred layers extend past the edge so the blur stays full)' : ''} */\n` : '';
   let css = `${head}${o.rootSel} .${cls} {\n${decls.map(d => `  ${d};`).join('\n')}\n}`;
   if (netCode) css += `\n\n${netCanvasCss(`${o.rootSel} .${cls}`, bleed)}`;
+  if (halftoneCode) css += `\n\n${halftoneCanvasCss(`${o.rootSel} .${cls}`, bleed)}`;
   if (usesMeshField(layer)) css += `\n\n${meshFieldCanvasCss(`${o.rootSel} .${cls}`)}`;
   else if (layer.type === 'mesh' && meshCtx && !layer.text) {
     const points = layer.mesh.points.map((point, index) => {
@@ -457,8 +462,12 @@ export function selectorFor(project: GradientProject) {
 }
 
 /** What goes inside a layer's element in exported markup: text, the mesh-field canvas, or the stacked mesh points. */
-export function layerInnerHtml(l: GradientLayer, project: GradientProject, animationKey?: string, animationScale = 1): string {
+export function layerInnerHtml(l: GradientLayer, project: GradientProject, animationKey?: string, animationScale = 1, halftoneCode = false): string {
   if (l.text) return `<span class="g-text">${htmlEscape(l.text.content)}</span>`;
+  if (halftoneCode) {
+    const canvas = halftoneCanvasHtml(l, project);
+    if (canvas) return canvas;
+  }
   if (usesMeshField(l)) return meshFieldCanvasHtml(l, project.canvas, animationKey ? { key: animationKey, scale: animationScale } : undefined);
   if (usesNetCode(l, project)) return netCanvasHtml(l, project.canvas);
   if (l.type === 'mesh') return [...l.mesh.points].map((point, index) => ({ point, index })).reverse().map(({ index }) => `<i class="mesh-point-${index}"></i>`).join('');
@@ -470,18 +479,19 @@ export interface LayeredBuildOptions {
   background?: boolean;
   /** Section-overlay flavour: an out-of-flow box above the section's content. */
   overlay?: boolean;
+  halftoneCode?: boolean;
 }
 
 export function layeredOutput(project: GradientProject, build: LayeredBuildOptions = {}) {
   const out = outputOf(project), root = selectorFor(project), prefix = cssIdentifier(out.layerPrefix.trim(), 'layer');
-  const names = ordinalNames(project, prefix, root.scope), o: LayeredOptions = { rootSel: root.sel, names, pretty: true, comments: out.comments };
+  const names = ordinalNames(project, prefix, root.scope), o: LayeredOptions = { rootSel: root.sel, names, pretty: true, comments: out.comments, halftoneCode: build.halftoneCode };
   const visible = project.layers.filter(l => l.visible);
   const defs = effectDefs(project, names);
   const anyAnim = visible.some(l => l.anim.enabled && l.anim.tracks.length);
   const rows = [...visible].reverse().map(l => {
     const animationKey = `${names.scope}-${names.cls(l)}`;
     const animationScale = 1 + 2 * bleedOf(l, project.canvas);
-    return `  <i class="${prefix} ${names.cls(l)}">${layerInnerHtml(l, project, animationKey, animationScale)}</i>`;
+    return `  <i class="${prefix} ${names.cls(l)}">${layerInnerHtml(l, project, animationKey, animationScale, build.halftoneCode)}</i>`;
   });
   const placement = build.background ? ` ${BG_ATTRIBUTE}` : build.overlay ? ` ${OVERLAY_ATTRIBUTE}` : '';
   const html = `<div ${root.attr}${placement} aria-hidden="true">\n${rows.join('\n')}${defs ? `\n  <svg width="0" height="0" style="position:absolute"><defs>${defs}</defs></svg>` : ''}\n</div>`;
@@ -493,7 +503,7 @@ export function layeredOutput(project: GradientProject, build: LayeredBuildOptio
     ? backgroundRootCss(project, root.sel, { comments: out.comments, staged: false, prefix })
     : build.overlay ? overlayRootCss(project, root.sel, { comments: out.comments, staged: false, prefix }) : rootCss(project, o);
   const css = [percentHeightHost, rootRules, ...[...visible].reverse().map(l => layerCss(l, project, o)), ...(anyAnim ? [`${out.comments ? '/* Respect reduced-motion preferences */\n' : ''}@media (prefers-reduced-motion: reduce) {\n  ${root.sel} .${prefix} { animation: none; }\n}`] : [])].filter(Boolean).join('\n\n');
-  const script = [meshFieldScript(project), netScript(project)].filter(Boolean).join('\n\n');
+  const script = [meshFieldScript(project), netScript(project), build.halftoneCode ? halftoneScript(project) : ''].filter(Boolean).join('\n\n');
   return { html, css, script, all: `${html}\n\n<style>\n${css.split('\n').map(x => (x ? `  ${x}` : x)).join('\n')}\n</style>${script ? `\n\n<script>\n${script}\n</script>` : ''}` };
 }
 

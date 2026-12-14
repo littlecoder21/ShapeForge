@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "predev": "node scripts/buildNetRuntime.mjs",
+    "predev": "node scripts/buildNetRuntime.mjs && node scripts/buildHalftoneRuntime.mjs",
     "dev": "vite --host 0.0.0.0",
-    "prebuild": "node scripts/buildNetRuntime.mjs",
+    "prebuild": "node scripts/buildNetRuntime.mjs && node scripts/buildHalftoneRuntime.mjs",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
     "typecheck": "tsc --noEmit"

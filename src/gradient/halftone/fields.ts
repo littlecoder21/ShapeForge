@@ -105,7 +105,8 @@ export interface FieldEvaluator {
 }
 
 export function createFieldEvaluator(fields: FieldConfig[], W: number, H: number, time: number): FieldEvaluator {
-  const list = fields.filter(f => f.enabled && f.influence > 0);
+  const available = fields.filter(f => f.enabled);
+  const list = available.filter(f => f.influence > 0);
   const minSide = Math.min(W, H);
   const rad = (f: FieldConfig) => Math.max(2, (f.radius / 100) * minSide);
   const colors = new Map<string, RGB>(list.map(f => [f.id, hexToRgb(f.color)]));
@@ -160,7 +161,7 @@ export function createFieldEvaluator(fields: FieldConfig[], W: number, H: number
       out.rot = clamp(out.rot, -TAU, TAU); out.opacity = clamp(out.opacity, -1, 0); out.density = clamp(out.density, -1, 0); out.distort = clamp(out.distort, 0, 2);
     },
     scalarOf(id, x, y) {
-      const f = (id && list.find(q => q.id === id)) || list[0];
+      const f = (id && available.find(q => q.id === id)) || (!id ? available[0] : undefined);
       if (!f) return 0.5;
       const R = rad(f), r = rawField(f, x, y, W, H, time, f.type === 'wave' || f.type === 'noise' || f.type === 'flow' || f.type === 'spiral' ? Math.max(R, f.scale) : R);
       return clamp((r.v * f.strength + 1) / 2);
@@ -178,9 +179,9 @@ export function createFieldEvaluator(fields: FieldConfig[], W: number, H: number
 
 /* ───────────── modulation ───────────── */
 
-export interface ModResult { size: number; spacing: number; rotation: number; position: number; opacity: number; shape: number; color: number; density: number; deformation: number; frequency: number; dirX: number; dirY: number }
-export const newModResult = (): ModResult => ({ size: 0, spacing: 0, rotation: 0, position: 0, opacity: 0, shape: 0, color: 0, density: 0, deformation: 0, frequency: 0, dirX: 0, dirY: 0 });
-export const resetModResult = (o: ModResult) => { o.size = o.spacing = o.rotation = o.position = o.opacity = o.shape = o.color = o.density = o.deformation = o.frequency = o.dirX = o.dirY = 0; };
+export interface ModResult { size: number; spacing: number; rotation: number; positionX: number; positionY: number; orbit: number; opacity: number; shape: number; color: number; density: number; deformation: number; frequency: number }
+export const newModResult = (): ModResult => ({ size: 0, spacing: 0, rotation: 0, positionX: 0, positionY: 0, orbit: 0, opacity: 0, shape: 0, color: 0, density: 0, deformation: 0, frequency: 0 });
+export const resetModResult = (o: ModResult) => { o.size = o.spacing = o.rotation = o.positionX = o.positionY = o.orbit = o.opacity = o.shape = o.color = o.density = o.deformation = o.frequency = 0; };
 
 const tri = (t: number) => { const f = fract(t); return f < 0.5 ? f * 2 : 2 - f * 2; };
 
@@ -198,9 +199,27 @@ export function modSourceValue(m: ModConfig, x: number, y: number, W: number, H:
     case 'radial': { const n = Math.hypot(x - ox, y - oy) / R; return m.frequency > 1 || m.speed !== 0 ? tri(m.frequency * 0.5 * n - ph) : clamp(n); }
     case 'angular': { const t = (Math.atan2(y - oy, x - ox) + Math.PI) / TAU; return m.frequency > 1 || m.speed !== 0 ? tri(Math.round(m.frequency) * t + ph) : t; }
     case 'envelope': { const p = fract(ph - proj * 0.5), atk = 0.18; return p < atk ? p / atk : Math.pow(1 - (p - atk) / (1 - atk), 2); }
-    case 'curve': return evalCurve(m.curve, clamp(proj));
-    case 'field': return fields ? fields.scalarOf(m.fieldId, x, y) : 0.5;
+    case 'curve': return evalCurve(m.curve, fract(m.frequency * proj + ph));
+    case 'field': {
+      if (!fields) return 0.5;
+      const travel = Math.min(Math.min(W, H) * 0.45, Math.min(W, H) / Math.max(1, m.frequency));
+      const offset = Math.sin(TAU * ph) * travel;
+      return fields.scalarOf(m.fieldId, x - ca * offset, y - sa * offset);
+    }
+    case 'orbit': {
+      const dx = x - ox, dy = y - oy, radius = Math.hypot(dx, dy) / R, angle = Math.atan2(dy, dx) - a;
+      const arms = Math.max(1, Math.round(m.frequency));
+      return 0.5 + 0.5 * Math.sin(TAU * (m.frequency * radius - ph) + arms * angle);
+    }
   }
+}
+
+function blendValue(current: number, signal: number, blend: ModConfig['blend'], count: number): number {
+  if (blend === 'add') return current + signal;
+  if (blend === 'multiply') return (1 + current) * (1 + signal) - 1;
+  if (blend === 'replace') return signal;
+  if (blend === 'max') return count === 0 ? signal : Math.max(current, signal);
+  return count === 0 ? signal : Math.min(current, signal);
 }
 
 /** Evaluate all modulations at a point and blend them per target. */
@@ -210,10 +229,18 @@ export function evalModulation(mods: ModConfig[], x: number, y: number, W: numbe
   for (const m of mods) {
     if (!m.enabled || (targets && !targets.has(m.target))) continue;
     const raw = modSourceValue(m, x, y, W, H, time, ox, oy, fields);
-    const shaped = lerp(m.rangeLo, m.rangeHi, evalCurve(m.curve, raw)), signal = m.amount * (shaped * 2 - 1) + m.offset;
+    const response = m.source === 'curve' ? raw : evalCurve(m.curve, raw);
+    const shaped = lerp(m.rangeLo, m.rangeHi, response), signal = m.amount * (shaped * 2 - 1) + m.offset;
+    if (m.target === 'position') {
+      const angle = m.direction * DEG, xKey = 'positionX', yKey = 'positionY';
+      out.positionX = blendValue(out.positionX, signal * Math.cos(angle), m.blend, counts[xKey] ?? 0);
+      out.positionY = blendValue(out.positionY, signal * Math.sin(angle), m.blend, counts[yKey] ?? 0);
+      counts[xKey] = (counts[xKey] ?? 0) + 1;
+      counts[yKey] = (counts[yKey] ?? 0) + 1;
+      continue;
+    }
     const key = m.target, cur = out[key], c = counts[key] ?? 0;
-    out[key] = m.blend === 'add' ? cur + signal : m.blend === 'multiply' ? (1 + cur) * (1 + signal) - 1 : m.blend === 'replace' ? signal : m.blend === 'max' ? (c === 0 ? signal : Math.max(cur, signal)) : (c === 0 ? signal : Math.min(cur, signal));
+    out[key] = blendValue(cur, signal, m.blend, c);
     counts[key] = c + 1;
-    if (m.target === 'position') { out.dirX = Math.cos(m.direction * DEG); out.dirY = Math.sin(m.direction * DEG); }
   }
 }

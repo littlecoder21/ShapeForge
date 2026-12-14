@@ -168,7 +168,7 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
   const moveRoutes = routes.filter(r => r.target === 'position' || r.target === 'spacing');
   const fieldRoutes = routes.filter(r => r.target === 'fieldStrength');
   const otherRoutes = routes.filter(r => r.target !== 'position' && r.target !== 'spacing' && r.target !== 'fieldStrength');
-  const modTargets = new Set(['size', 'spacing', 'rotation', 'position', 'opacity', 'shape', 'color', 'density', 'deformation']);
+  const modTargets = new Set(['size', 'spacing', 'rotation', 'position', 'orbit', 'opacity', 'shape', 'color', 'density', 'deformation']);
 
   // ── upgrade stages: regions (per-position overrides), the warp stack, shape behaviour ──
   const regionField = createRegionField(layer.regions, W, H);
@@ -324,8 +324,13 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
       let dx = fr.px, dy = fr.py;
       if (density?.spacingAt) { density.spacingAt(x0, y0, pitch, spOut); dx += spOut[0]; dy += spOut[1]; }
       if (fr.distort > 0) { dx += (h2 - 0.5) * 2 * fr.distort * pitch; dy += (h3 - 0.5) * 2 * fr.distort * pitch; }
-      if (mr.position) { dx += mr.dirX * mr.position * pitch * 2; dy += mr.dirY * mr.position * pitch * 2; }
-      if (mr.spacing) { dx += (x0 - ox0) * mr.spacing * 0.2; dy += (y0 - oy0) * mr.spacing * 0.2; }
+      if (mr.positionX || mr.positionY) { dx += mr.positionX * pitch * 2; dy += mr.positionY * pitch * 2; }
+      if (mr.orbit) {
+        const rx = x0 - ox0, ry = y0 - oy0, radius = Math.max(1, Math.hypot(rx, ry)), travel = mr.orbit * pitch * 0.75;
+        dx += (-ry / radius) * travel;
+        dy += (rx / radius) * travel;
+      }
+      if (mr.spacing) { dx += (x0 - ox0) * mr.spacing * 0.35; dy += (y0 - oy0) * mr.spacing * 0.35; }
       if (moveRoutes.length) {
         routeCtx.h = h2; routeCtx.u = points.u[i];
         if (moveRoutes.some(r => r.source === 'tone')) routeCtx.t = toneAt(x0, y0, pitch);
@@ -478,6 +483,7 @@ export function generateLayer(source: HalftoneLayer, doc: Pick<HalftoneDoc, 'see
       if (beh.spatialAmount > 0) d *= Math.max(0, 1 + (bn * 2 - 1) * beh.spatialAmount * beh.spatialSize * bg);
       if (color.spread > 0) d *= 1 + color.spread * 0.18;
       if (!sizeCfg.allowOverlap) d = Math.min(d, pitch / (maxExtent * Math.max(1, stretchK)));
+      d *= extras.dotScale;
       if (d * maxExtent < 0.25) continue;
 
       // rotation

@@ -353,15 +353,16 @@ export interface ColorConfig {
 
 /* ───────────── modulation / animation ───────────── */
 
-export type ModSource = 'sine' | 'triangle' | 'saw' | 'noise' | 'gradient' | 'radial' | 'angular' | 'envelope' | 'curve' | 'field';
-export type ModTarget = 'size' | 'spacing' | 'rotation' | 'position' | 'opacity' | 'shape' | 'color' | 'density' | 'deformation' | 'frequency';
+export type ModSource = 'sine' | 'triangle' | 'saw' | 'noise' | 'gradient' | 'radial' | 'angular' | 'envelope' | 'curve' | 'field' | 'orbit';
+export type ModTarget = 'size' | 'spacing' | 'rotation' | 'position' | 'orbit' | 'opacity' | 'shape' | 'color' | 'density' | 'deformation' | 'frequency';
 export type ModBlend = 'add' | 'multiply' | 'replace' | 'max' | 'min';
 export const MOD_SOURCES: { id: ModSource; label: string }[] = [
   { id: 'sine', label: 'Sine' }, { id: 'triangle', label: 'Triangle' }, { id: 'saw', label: 'Sawtooth' }, { id: 'noise', label: 'Noise' }, { id: 'gradient', label: 'Gradient' },
   { id: 'radial', label: 'Radial' }, { id: 'angular', label: 'Angular' }, { id: 'envelope', label: 'Envelope' }, { id: 'curve', label: 'Custom curve' }, { id: 'field', label: 'Field input' },
+  { id: 'orbit', label: 'Cosmic orbit' },
 ];
 export const MOD_TARGETS: { id: ModTarget; label: string }[] = [
-  { id: 'size', label: 'Size' }, { id: 'spacing', label: 'Spacing' }, { id: 'rotation', label: 'Rotation' }, { id: 'position', label: 'Position' }, { id: 'opacity', label: 'Opacity' },
+  { id: 'size', label: 'Size' }, { id: 'spacing', label: 'Spacing' }, { id: 'rotation', label: 'Rotation' }, { id: 'position', label: 'Position' }, { id: 'orbit', label: 'Orbit around origin' }, { id: 'opacity', label: 'Opacity' },
   { id: 'shape', label: 'Shape morph' }, { id: 'color', label: 'Colour mix' }, { id: 'density', label: 'Density' }, { id: 'deformation', label: 'Deformation' }, { id: 'frequency', label: 'Pattern frequency (wave / flow / interference)' },
 ];
 export interface ModConfig {

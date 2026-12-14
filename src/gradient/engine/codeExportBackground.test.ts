@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newLayer, newProject } from './model';
 import { buildCodeExportPackage } from './codeExport';
+import { defaultDoc, defaultMod } from '../halftone/defaults';
 
 const project = newProject({ canvas: { w: 1200, h: 800 }, layers: [newLayer('radial'), newLayer('linear')] });
 
@@ -66,4 +67,44 @@ test('website and custom packages are unchanged by the background mode', () => {
   const custom = buildCodeExportPackage(project, { mode: 'custom' });
   assert.ok(custom.files['index.html'] && custom.files['all-in-one.html']);
   assert.doesNotMatch(custom.css, /sf-bg/);
+});
+
+test('all-in-one HTML includes a live runtime for animated halftone modulation', () => {
+  const doc = defaultDoc();
+  doc.layers[0].modulation = [defaultMod({ speed: 0.5 })];
+  const animated = newProject({
+    canvas: { w: 480, h: 320 },
+    layers: [newLayer('linear', { halftone: doc })],
+  });
+
+  const pkg = buildCodeExportPackage(animated);
+  assert.match(pkg.allInOneHtml, /data-sf-halftone=/);
+  assert.match(pkg.javascript, /requestAnimationFrame/);
+  assert.match(pkg.css, /background-image: none/);
+});
+
+test('website integration links the animated halftone runtime', () => {
+  const doc = defaultDoc();
+  doc.layers[0].modulation = [defaultMod({ speed: 0.5 })];
+  const animated = newProject({
+    canvas: { w: 480, h: 320 },
+    layers: [newLayer('linear', { halftone: doc })],
+  });
+
+  const pkg = buildCodeExportPackage(animated, { mode: 'website' });
+  assert.match(pkg.html, /<script src="script\.js" defer><\/script>/);
+  assert.match(pkg.files['script.js'], /data-sf-halftone/);
+  assert.match(pkg.html, /data-sf-halftone=/);
+  assert.match(pkg.css, /canvas\[data-sf-halftone\]/);
+});
+
+test('static halftones keep their baked export without the animation runtime', () => {
+  const projectWithHalftone = newProject({
+    canvas: { w: 480, h: 320 },
+    layers: [newLayer('linear', { halftone: defaultDoc() })],
+  });
+
+  const pkg = buildCodeExportPackage(projectWithHalftone);
+  assert.doesNotMatch(pkg.allInOneHtml, /data-sf-halftone=/);
+  assert.doesNotMatch(pkg.javascript, /data-sf-halftone/);
 });

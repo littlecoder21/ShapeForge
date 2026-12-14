@@ -289,8 +289,8 @@ export function buildCodeExportPackage(project: GradientProject, options: {
   // The code export carries JavaScript anyway, so it is built like the studio preview: the layers live in a native-size
   // stage that is scaled to the box (blur, grain and textures included), which makes the export a carbon copy of the preview.
   // Shader-canvas projects keep their own runtime and layout.
-  const staged = !interactive && (sectionLayer || usesScaledStage(source)) ? stagedLayeredOutput(source, { background, overlay }) : null;
-  const base = staged ?? layeredOutput(source, { background, overlay });
+  const staged = !interactive && (sectionLayer || usesScaledStage(source)) ? stagedLayeredOutput(source, { background, overlay, halftoneCode: true }) : null;
+  const base = staged ?? layeredOutput(source, { background, overlay, halftoneCode: true });
   let html = interactive?.markup ?? base.html;
   let css = interactive
     ? [

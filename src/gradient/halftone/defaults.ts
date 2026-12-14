@@ -523,8 +523,8 @@ function normalizeColor(raw: unknown): ColorConfig {
     overprint: bool(r.overprint, true), seed: Math.round(num(r.seed, d.seed, 0, 99999)),
   };
 }
-const MOD_SOURCE_IDS = ['sine', 'triangle', 'saw', 'noise', 'gradient', 'radial', 'angular', 'envelope', 'curve', 'field'] as const;
-const MOD_TARGET_IDS = ['size', 'spacing', 'rotation', 'position', 'opacity', 'shape', 'color', 'density', 'deformation', 'frequency'] as const;
+const MOD_SOURCE_IDS = ['sine', 'triangle', 'saw', 'noise', 'gradient', 'radial', 'angular', 'envelope', 'curve', 'field', 'orbit'] as const;
+const MOD_TARGET_IDS = ['size', 'spacing', 'rotation', 'position', 'orbit', 'opacity', 'shape', 'color', 'density', 'deformation', 'frequency'] as const;
 function normalizeMods(raw: unknown): ModConfig[] {
   if (!Array.isArray(raw)) return [];
   return raw.filter(isRecord).slice(0, 12).map(r => {

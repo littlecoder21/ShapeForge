@@ -3,11 +3,11 @@ import type { AnimConfig, AnimTrack, HalftoneLayer } from './types';
 
 /* ═══════════ Animation ═══════════
  * Animation is a pure function of time: `resolveAnimation(layer, t)` returns the layer as it looks at time t, plus a few
- * values that are not part of the layer's configuration (source scroll, hue shift). When animation is disabled the layer
- * is returned untouched, so static output is byte-identical to a layer that has no animation at all.
+ * values that are not part of the layer's configuration (source scroll, hue shift, dot-size gain). When animation is
+ * disabled the layer is returned untouched, so static output is byte-identical to a layer that has no animation at all.
  */
 
-export interface AnimExtras { scrollX: number; scrollY: number; hue: number }
+export interface AnimExtras { scrollX: number; scrollY: number; hue: number; dotScale: number }
 
 const ease = (e: AnimConfig['easing'], t: number) => e === 'ease-in' ? t * t : e === 'ease-out' ? 1 - (1 - t) * (1 - t) : e === 'ease-in-out' ? t * t * (3 - 2 * t) : t;
 const tri = (t: number) => { const f = fract(t); return f < 0.5 ? f * 2 : 2 - f * 2; };
@@ -42,7 +42,7 @@ export function animationProgress(anim: AnimConfig, time: number): number {
 }
 
 export function resolveAnimation(layer: HalftoneLayer, time: number): { layer: HalftoneLayer; extras: AnimExtras } {
-  const extras: AnimExtras = { scrollX: 0, scrollY: 0, hue: 0 };
+  const extras: AnimExtras = { scrollX: 0, scrollY: 0, hue: 0, dotScale: 1 };
   const anim = layer.animation;
   if (!anim.enabled || !anim.tracks.some(t => t.enabled)) return { layer, extras };
   const p = animationProgress(anim, time);
@@ -52,7 +52,7 @@ export function resolveAnimation(layer: HalftoneLayer, time: number): { layer: H
     const w = trackWave(anim, track, p, idx), a = track.amplitude, d = track.direction * DEG, f = 1 + (a / 100) * w;
     switch (track.target) {
       case 'rotation': L.pattern.rotation += a * w; break;
-      case 'size': L.mapping.size.max *= Math.max(0, f); L.mapping.size.min *= Math.max(0, f); break;
+      case 'size': extras.dotScale = clamp(extras.dotScale * Math.exp((a / 100) * w), 0.05, 4); break;
       case 'spacing': L.pattern.spacingX *= Math.max(0.1, f); L.pattern.spacingY *= Math.max(0.1, f); break;
       case 'wave': L.pattern.phase += a * w; L.mapping.size.phase += a * w; break;
       case 'fieldPosition': L.fields.forEach(fl => { fl.x += a * w * Math.cos(d); fl.y += a * w * Math.sin(d); }); break;
