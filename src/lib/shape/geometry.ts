@@ -1,7 +1,8 @@
 import { H, W } from './constants';
+import { textContentOf } from '../../shape/text/textContent';
 import { buildWaveShape, DEFAULT_WAVE } from './wave';
 import type { WaveParams } from './wave';
-import { paintCss, paintShowsFill, paintSvgParts } from './paint';
+import { paintCss, paintShowsFill, paintSvgParts, paintTextSvgParts } from './paint';
 import type { ShapePaint } from './paint';
 
 export { H, W };
@@ -31,6 +32,9 @@ export interface TextVectorGlyph {
   pivotX: number;
   pivotY: number;
 }
+export type DrawMode = 'outline' | 'handwriting' | 'custom';
+export type StrokeCap = 'round' | 'butt' | 'square';
+export type StrokeJoin = 'round' | 'bevel' | 'miter';
 export interface TextStrokePath {
   id: string;
   name: string;
@@ -43,6 +47,57 @@ export interface TextStrokePath {
   pauseAfter: number;
   overlapNext: number;
   closed: boolean;
+  /** how the stroke came to exist (older saved projects omit this) */
+  kind?: 'outline' | 'handwriting' | 'custom';
+  /** easing id from shape/text/easing.ts (default linear) */
+  easing?: string;
+  /** extra seconds to wait before this stroke starts */
+  delay?: number;
+  /** false hides the stroke from drawing, preview and export (default true) */
+  visible?: boolean;
+  /** a locked stroke cannot be edited, moved or deleted from the stroke list */
+  locked?: boolean;
+  color?: string;
+  width?: number;
+  opacity?: number;
+  cap?: StrokeCap;
+  join?: StrokeJoin;
+  /** variable-width brushes: the filled outline of the stroke, in the same coordinates as `d` */
+  fillD?: string;
+  brush?: string;
+}
+export interface OutlineOptions {
+  contours: 'all' | 'outer' | 'inner';
+  direction: 'font' | 'clockwise' | 'counterclockwise';
+  order: 'glyph' | 'outer-first' | 'inner-first' | 'reverse';
+  start: 'font' | 'top' | 'bottom' | 'left' | 'right' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+}
+export interface HandwritingOptions { style: 'print' | 'slanted' | 'casual' }
+export interface TimelineSettings {
+  mode: 'sequential' | 'simultaneous' | 'stagger';
+  /** global speed multiplier (2 = twice as fast) */
+  speed: number;
+  /** seconds between stroke starts in stagger mode */
+  stagger: number;
+  loop: boolean;
+  /** seconds to hold the finished drawing before a loop restarts */
+  loopPause: number;
+}
+/** A user-defined handwriting glyph: y-down glyph units (baseline y=0, cap height about -70). */
+export interface CustomGlyph { w: number; strokes: string[] }
+export interface BrushSettings {
+  id: string;
+  width: number;
+  opacity: number;
+  smoothing: number;
+  stabilization: number;
+  taper: number;
+  pressure: number;
+  /** calligraphy nib contrast 0..1 (0 = round pen) and nib angle in degrees */
+  nib: number;
+  nibAngle: number;
+  cap: StrokeCap;
+  join: StrokeJoin;
 }
 export interface TextShapeData {
   value: string;
@@ -63,7 +118,24 @@ export interface TextShapeData {
   height: number;
   content: string;
   vectorGlyphs?: TextVectorGlyph[];
+  /** the resolved, ordered stroke list that is rendered (kept for older readers and exports) */
   strokePaths?: TextStrokePath[];
+  drawMode?: DrawMode;
+  outline?: OutlineOptions;
+  handwriting?: HandwritingOptions;
+  timeline?: TimelineSettings;
+  /** per-stroke edits keyed by generated stroke id (order, timing, style, geometry) */
+  strokeEdits?: Record<string, Partial<TextStrokePath>>;
+  strokeOrder?: string[];
+  removedStrokes?: string[];
+  /** strokes the user drew or added by hand */
+  customStrokes?: TextStrokePath[];
+  customGlyphs?: Record<string, CustomGlyph>;
+  brush?: BrushSettings;
+  /** custom mode: keep the typed text filled under the custom strokes (default true; false for pre-modes projects) */
+  underlay?: boolean;
+  /** 2 = markup produced by shape/text/drawingMarkup (no dash leaks); older projects are repaired on load */
+  contentVersion?: number;
 }
 /** Which rectangle exports are measured against. */
 export type FrameMode = 'artboard' | 'bounds' | 'box';
@@ -399,7 +471,7 @@ function textSvgElement(shape: ShapeModel, offsetX = 0, offsetY = 0) {
   const origin = shape.points[0], topRight = shape.points[1], bottomLeft = shape.points[3];
   const a = (topRight.x - origin.x) / text.width, b = (topRight.y - origin.y) / text.width;
   const c = (bottomLeft.x - origin.x) / text.height, d = (bottomLeft.y - origin.y) / text.height;
-  return `<svg x="0" y="0" width="${fmt(text.width)}" height="${fmt(text.height)}" viewBox="0 0 ${fmt(text.width)} ${fmt(text.height)}" preserveAspectRatio="none" transform="matrix(${fmt(a, 5)} ${fmt(b, 5)} ${fmt(c, 5)} ${fmt(d, 5)} ${fmt(origin.x - offsetX)} ${fmt(origin.y - offsetY)})">${text.content}</svg>`;
+  return `<svg x="0" y="0" width="${fmt(text.width)}" height="${fmt(text.height)}" viewBox="0 0 ${fmt(text.width)} ${fmt(text.height)}" preserveAspectRatio="none" transform="matrix(${fmt(a, 5)} ${fmt(b, 5)} ${fmt(c, 5)} ${fmt(d, 5)} ${fmt(origin.x - offsetX)} ${fmt(origin.y - offsetY)})">${textContentOf(text)}</svg>`;
 }
 
 export function exportCode(shape: ShapeModel, format: string, precision = 1, tolerance = 1, unit: Unit = '%', pageSize?: { width: number; height: number; unit: string }, polygonPointCount = 48) {
@@ -419,6 +491,10 @@ export function exportCode(shape: ShapeModel, format: string, precision = 1, tol
   let svg = shape.text
     ? `<svg${pageAttrs} viewBox="${vb}"${par} xmlns="http://www.w3.org/2000/svg">\n  ${textSvgElement(shape, frame.x, frame.y)}\n</svg>`
     : `<svg${pageAttrs} viewBox="${vb}"${par} xmlns="http://www.w3.org/2000/svg">\n  <path d="${d}" fill="${shape.fill}"${rule} />\n</svg>`;
+  if (shape.text) {
+    const textPaint = paintTextSvgParts(shape, frame.x, frame.y);
+    if (textPaint) svg = `<svg${pageAttrs} viewBox="${vb}"${par} xmlns="http://www.w3.org/2000/svg">\n  <defs>${textPaint.defs}</defs>\n  ${textSvgElement(shape, frame.x, frame.y)}\n  ${textPaint.body}\n</svg>`;
+  }
   if (!shape.text && paint && (paintShowsFill(paint) || paint.stroke)) {
     const pp = paintSvgParts(paint, d, frame, shape.strokeWidth);
     const outline = paint.stroke ? '' : '';
@@ -460,6 +536,8 @@ export function exportPageSvg(shapes: ShapeModel[], precision = 1, page: { width
     if (shape.hidden) continue;
     if (shape.text) {
       body.push(textSvgElement(shape));
+      const textPaint = paintTextSvgParts(shape);
+      if (textPaint) { defs.push(textPaint.defs); body.push(textPaint.body); }
       continue;
     }
     const rings = ringsOf(shape);

@@ -2,8 +2,8 @@ import { flatOutput, layeredOutput, needsLayered, selectorFor } from '../../grad
 import type { GradientProject } from '../../gradient/engine/model';
 import { projectSvgParts } from '../../gradient/engine/svg';
 import { withBakedGridMesh } from '../../gradient/net/netExport';
-import { fmt } from './geometry';
-import type { Box } from './geometry';
+import { fmt, type Box, type ShapeModel } from './geometry';
+import { textContentOf } from '../../shape/text/textContent';
 
 /** A Gradient Studio project applied to a ShapeForge shape. The project stays fully editable. */
 export interface ShapePaint { project: GradientProject; fill: boolean; stroke: boolean; css: boolean }
@@ -23,6 +23,25 @@ export function paintSvgParts(paint: ShapePaint, d: string, frame: Box, strokeWi
     body += `<g mask="url(#${uid}-mask)">${group}</g>`;
   }
   return { defs, body };
+}
+
+/** Paints editable text with the shape's gradient while keeping the text markup and geometry intact. */
+export function paintTextSvgParts(shape: ShapeModel, offsetX = 0, offsetY = 0): { defs: string; body: string } | null {
+  const { text, paint } = shape;
+  if (!text || !paint || !paint.fill || shape.points.length < 4 || !text.width || !text.height) return null;
+
+  const origin = shape.points[0], topRight = shape.points[1], bottomLeft = shape.points[3];
+  const a = (topRight.x - origin.x) / text.width, b = (topRight.y - origin.y) / text.width;
+  const c = (bottomLeft.x - origin.x) / text.height, d = (bottomLeft.y - origin.y) / text.height;
+  const uid = `sfp-text-${shape.id ?? 'shape'}`;
+  const parts = projectSvgParts(paint.project, uid);
+  const mask = `<mask id="${uid}-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="${fmt(text.width)}" height="${fmt(text.height)}" style="mask-type:alpha"><svg x="0" y="0" width="${fmt(text.width)}" height="${fmt(text.height)}" viewBox="0 0 ${fmt(text.width)} ${fmt(text.height)}" preserveAspectRatio="none">${textContentOf(text)}</svg></mask>`;
+  const transform = `matrix(${fmt(a, 5)} ${fmt(b, 5)} ${fmt(c, 5)} ${fmt(d, 5)} ${fmt(origin.x - offsetX)} ${fmt(origin.y - offsetY)})`;
+  const scale = `scale(${fmt(text.width / paint.project.canvas.w, 5)} ${fmt(text.height / paint.project.canvas.h, 5)})`;
+  return {
+    defs: parts.defs + mask,
+    body: `<g transform="${transform}"><g transform="${scale}" mask="url(#${uid}-mask)">${parts.body}</g></g>`,
+  };
 }
 
 /** CSS for the HTML + CSS / React exports when the gradient is used as the element background. */
