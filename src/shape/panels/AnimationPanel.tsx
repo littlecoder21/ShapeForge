@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react';
-import { Pause, Play, Plus, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Pause, Play, Plus, Route as RouteIcon, Trash2 } from 'lucide-react';
 import {
   ANIMATION_GROUPS, captureAnimationValues, createAnimationPreset, createPolygonMorph,
   type AnimatedShape, type AnimationGroup, type AnimationValues, type ShapeAnimation,
 } from '../../lib/shape/animation';
 import type { ShapeModel } from '../../lib/shape/geometry';
 import { DirectionAwareRange, Section, ValueControl } from '../../shared/controls';
+import { addRoutePoint, createRoute, patchRoutePoint, removeRoutePoint, routeLegs, shiftRoutePoint, sortRouteAlongPath, spreadRoute, type DrawRoute } from '../draw/route';
+import './route-panel.css';
 
 const GROUPS = ANIMATION_GROUPS.map(group => group.id);
 const MORPH_TARGETS = ['Triangle', 'Rectangle', 'Pentagon', 'Hexagon', 'Octagon', 'Star', 'Diamond', 'Arrow'];
@@ -24,9 +26,27 @@ type Props = {
   onPlayhead: (time: number) => void;
   onTogglePlay: () => void;
   onTogglePreview: () => void;
+  /** numbered draw-order points: tapping the outline on the artboard adds them while editing is on */
+  routeEditing?: boolean;
+  onRouteEditing?: (editing: boolean) => void;
+  routeSelectedId?: string | null;
+  onRouteSelect?: (id: string | null) => void;
 };
 
-export default function AnimationPanel({ shape, animation, playhead, playing, previewing, onChange, onLiveChange, onLiveEnd, onPlayhead, onTogglePlay, onTogglePreview }: Props) {
+const SPEEDS: [string, number | undefined][] = [['Slow', 2], ['Normal', undefined], ['Fast', 0.5]];
+const pct = (n: number) => `${Math.round(n * 100)}%`;
+
+/** A route needs stroke-draw keyframes (0 → 1) to be driven by; add them when the animation has none. */
+function withDrawKeyframes(data: ShapeAnimation, shape: ShapeModel): ShapeAnimation {
+  if (data.keyframes.some(frame => frame.values.stroke)) return data;
+  const stroke = (draw: number) => ({ stroke: shape.stroke === 'none' ? shape.fill : shape.stroke, strokeWidth: shape.strokeWidth || 2, opacity: 1, draw });
+  const base = data.keyframes.length ? data : createAnimationPreset('Stroke draw', shape);
+  const duration = Math.max(1, base.duration);
+  const frames = [...base.keyframes, { id: newId(), time: 0, values: { stroke: stroke(0) } }, { id: newId(), time: duration, values: { stroke: stroke(1) } }];
+  return { ...base, keyframes: frames.sort((a, b) => a.time - b.time), loop: data.keyframes.length ? base.loop : false };
+}
+
+export default function AnimationPanel({ shape, animation, playhead, playing, previewing, onChange, onLiveChange, onLiveEnd, onPlayhead, onTogglePlay, onTogglePreview, routeEditing = false, onRouteEditing, routeSelectedId = null, onRouteSelect }: Props) {
   const data = animation ?? emptyAnimation();
   const [groups, setGroups] = useState<AnimationGroup[]>(['transform']);
   const [morphTarget, setMorphTarget] = useState('Hexagon');
@@ -62,6 +82,14 @@ export default function AnimationPanel({ shape, animation, playhead, playing, pr
     });
   };
   const setDuration = (next: number, live = false) => update({ ...data, duration: next, keyframes: data.keyframes.map(frame => ({ ...frame, time: Math.min(frame.time, next) })) }, live);
+  const route = data.route;
+  const setRoute = (next: DrawRoute | undefined) => update(next ? { ...data, route: next } : { ...data, route: undefined });
+  const enableRoute = () => {
+    const created = route ?? createRoute(4);
+    update({ ...withDrawKeyframes(data, shape), route: { ...created, enabled: true } });
+    onRouteEditing?.(true);
+  };
+  const legs = route ? routeLegs(route) : [];
   const activeGroups = (selectedFrame ? GROUPS.filter(group => selectedFrame.values[group]) : []) as AnimationGroup[];
 
   return <div className="animation-panel">
@@ -78,8 +106,51 @@ export default function AnimationPanel({ shape, animation, playhead, playing, pr
 
     <Section title="Presets" hint="editable starters">
       <div className="animation-presets">
-        {['Pulse', 'Spin', 'Float', 'Morph', 'Reveal', 'Fill reveal', 'Stroke draw'].map(name => <button key={name} type="button" className="btn" onClick={() => { update(createAnimationPreset(name, shape)); onPlayhead(0); }} data-testid={`animation-preset-${name.toLowerCase().replaceAll(' ', '-')}`}>{name}</button>)}
+        {['Pulse', 'Spin', 'Float', 'Morph', 'Reveal', 'Fill reveal', 'Stroke draw'].map(name => <button key={name} type="button" className="btn" onClick={() => { const preset = createAnimationPreset(name, shape); update(route ? { ...preset, route } : preset); onPlayhead(0); }} data-testid={`animation-preset-${name.toLowerCase().replaceAll(' ', '-')}`}>{name}</button>)}
       </div>
+    </Section>
+
+
+    <Section title="Draw order · numbered points" hint={route ? `${route.points.length} points` : 'off'}>
+      {!route && <>
+        <p className="hint">Decide the order and speed the line is drawn in: drop numbered points 1, 2, 3, 4 on the outline and the pen travels between them.</p>
+        <button type="button" className="btn primary rt-enable" onClick={enableRoute} data-testid="route-enable"><RouteIcon />Add numbered points</button>
+      </>}
+      {route && <div className="rt-panel">
+        <div className="field-row">
+          <button type="button" className={`btn ${routeEditing ? 'active primary' : ''}`} onClick={() => onRouteEditing?.(!routeEditing)} aria-pressed={routeEditing} data-testid="route-edit">{routeEditing ? 'Done placing' : 'Place on artboard'}</button>
+          <label className="animation-check rt-on"><input type="checkbox" checked={route.enabled !== false} onChange={event => setRoute({ ...route, enabled: event.target.checked })} />Use order</label>
+        </div>
+        {routeEditing && <p className="hint">Tap the outline to add the next number · drag a number along the line to move it.</p>}
+        <ol className="rt-list">
+          {route.points.map((point, index) => {
+            const leg = legs[index];
+            const last = index === route.points.length - 1;
+            return <li key={point.id} className={`rt-row${routeSelectedId === point.id ? ' sel' : ''}`} onClick={() => onRouteSelect?.(point.id)}>
+              <span className={`rt-badge${last ? ' end' : ''}${point.lift ? ' lift' : ''}`}>{index + 1}</span>
+              <label className="rt-field rt-pos"><span>Position</span>
+                <input type="number" min={0} max={100} step={1} value={Math.round(point.t * 100)} onChange={event => setRoute({ ...route, points: route.points.map(item => item.id === point.id ? { ...item, t: Math.max(0, Math.min(100, Number(event.target.value) || 0)) / 100 } : item) })} aria-label={`Point ${index + 1} position in percent`} /></label>
+              {!last && <label className="rt-field rt-speed"><span>Speed</span>
+                <select value={SPEEDS.find(([, weight]) => (weight ?? 1) === (point.weight ?? 1))?.[0] ?? 'Normal'} onChange={event => setRoute(patchRoutePoint(route, point.id, { weight: SPEEDS.find(([name]) => name === event.target.value)?.[1] }))} aria-label={`Speed after point ${index + 1}`}>
+                  {SPEEDS.map(([name]) => <option key={name}>{name}</option>)}
+                </select></label>}
+              {!last && <label className="animation-check rt-lift" title="Lift the pen: jump to the next number without drawing the stretch in between"><input type="checkbox" checked={!!point.lift} onChange={event => setRoute(patchRoutePoint(route, point.id, { lift: event.target.checked || undefined }))} />Lift</label>}
+              <span className="rt-time">{leg && leg.drawn ? `${pct(leg.start)}–${pct(leg.end)}` : last ? 'end' : 'skip'}</span>
+              <span className="rt-tools">
+                <button type="button" className="icon-btn" onClick={event => { event.stopPropagation(); setRoute(shiftRoutePoint(route, point.id, -1)); }} disabled={index === 0} aria-label={`Move point ${index + 1} earlier`}><ArrowUp /></button>
+                <button type="button" className="icon-btn" onClick={event => { event.stopPropagation(); setRoute(shiftRoutePoint(route, point.id, 1)); }} disabled={last} aria-label={`Move point ${index + 1} later`}><ArrowDown /></button>
+                <button type="button" className="icon-btn" onClick={event => { event.stopPropagation(); if (route.points.length > 2) setRoute(removeRoutePoint(route, point.id)); }} disabled={route.points.length <= 2} aria-label={`Delete point ${index + 1}`}><Trash2 /></button>
+              </span>
+            </li>;
+          })}
+        </ol>
+        <div className="animation-presets rt-actions">
+          <button type="button" className="btn" onClick={() => setRoute(addRoutePoint(route, 1))}><Plus />Point</button>
+          <button type="button" className="btn" onClick={() => setRoute(spreadRoute(route))}>Spread evenly</button>
+          <button type="button" className="btn" onClick={() => setRoute(sortRouteAlongPath(route))}>Sort along path</button>
+        </div>
+        <button type="button" className="btn danger animation-delete" onClick={() => { setRoute(undefined); onRouteEditing?.(false); }} data-testid="route-remove"><Trash2 />Remove numbered points</button>
+      </div>}
     </Section>
 
     <Section title="Timeline" hint={`${Math.round(playhead)} / ${duration} ms`}>

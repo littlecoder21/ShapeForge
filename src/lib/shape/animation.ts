@@ -1,4 +1,7 @@
 import { fmt, frameOf, makeShape, pathFromPoints, ringsOf, shapeBounds, translatePoints, type Point, type ShapeModel } from './geometry';
+import { ROUTE_DASH_JS, routeActive, routeDash, routeHead, type DrawRoute, type RouteDash } from '../../shape/draw/route';
+
+export type { DrawRoute } from '../../shape/draw/route';
 
 export type AnimationGroup = 'transform' | 'geometry' | 'stroke' | 'fill';
 export type AnimatedShape = ShapeModel & { animation?: ShapeAnimation };
@@ -14,7 +17,8 @@ export type AnimationValues = Partial<{
   fill: FillValues;
 }>;
 export type AnimationKeyframe = { id: string; time: number; values: AnimationValues };
-export type ShapeAnimation = { duration: number; loop: boolean; iterations?: number; keyframes: AnimationKeyframe[] };
+/** `route` = numbered draw-order points; while it is active the stroke `draw` progress is spread over them (see draw/route.ts) */
+export type ShapeAnimation = { duration: number; loop: boolean; iterations?: number; keyframes: AnimationKeyframe[]; route?: DrawRoute };
 
 export const ANIMATION_GROUPS: { id: AnimationGroup; label: string }[] = [
   { id: 'transform', label: 'Position · scale · rotation' },
@@ -208,6 +212,18 @@ export function animatedStrokeDraw(animation: ShapeAnimation | undefined, time: 
   return sampleGroup<StrokeValues>(frames, 'stroke', sampleTime)?.draw ?? 1;
 }
 
+/** Dash pattern for the numbered-route reveal at `time`, or null when the shape has no active route. */
+export function animatedRouteDash(animation: ShapeAnimation | undefined, time: number): RouteDash | null {
+  if (!animation || !routeActive(animation.route)) return null;
+  return routeDash(animation.route, animatedStrokeDraw(animation, time));
+}
+
+/** Path fraction (0..1) of the pen tip for the live pen marker, or null. */
+export function animatedRouteHead(animation: ShapeAnimation | undefined, time: number): number | null {
+  if (!animation || !routeActive(animation.route)) return null;
+  return routeHead(animation.route, animatedStrokeDraw(animation, time));
+}
+
 export function createPolygonMorph(shape: ShapeModel, targetKind: string): ShapeAnimation {
   const duration = 2200;
   const sourceBounds = shapeBounds(shape);
@@ -264,6 +280,7 @@ export function exportAnimatedHtml(shape: ShapeModel, animation: ShapeAnimation,
     },
   }));
   const escaped = (value: string) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+  const routed = routeActive(animation.route);
   const config = JSON.stringify({ ...animation, keyframes: frames }).replaceAll('<', '\\u003c');
   const rule = shape.fillRule === 'evenodd' ? ' fill-rule="evenodd"' : '';
   const aspect = `${fmt(frame.w, precision)} / ${fmt(frame.h, precision)}`;
@@ -288,7 +305,7 @@ export function exportAnimatedHtml(shape: ShapeModel, animation: ShapeAnimation,
   const path = root && root.querySelector('.sf-shape');
   if (!root || !path) return;
   const animation = ${config};
-  const frames = [...animation.keyframes].sort((a, b) => a.time - b.time);
+${routed ? ROUTE_DASH_JS.split('\n').map(line => '  ' + line).join('\n') + '\n' : ''}  const frames = [...animation.keyframes].sort((a, b) => a.time - b.time);
   const lerp = (a, b, t) => a + (b - a) * t;
   const sample = (group, time) => {
     const items = frames.filter(frame => frame.values[group]).map(frame => ({ time: frame.time, value: frame.values[group] }));
@@ -345,7 +362,13 @@ export function exportAnimatedHtml(shape: ShapeModel, animation: ShapeAnimation,
       path.style.strokeOpacity = stroke.opacity;
       path.style.strokeDasharray = '1';
       path.style.strokeDashoffset = String(1 - (stroke.draw ?? 1));
-    }
+    }${routed ? `
+    if (animation.route && animation.route.enabled !== false) {
+      const dash = sfRouteDash(animation.route.points, stroke ? (stroke.draw ?? 1) : 1);
+      path.style.strokeDasharray = dash.array;
+      path.style.strokeDashoffset = String(dash.offset);
+      if (!dash.visible) path.style.strokeOpacity = 0;
+    }` : ''}
     if (fill) { path.setAttribute('fill', fill.fill); path.style.fillOpacity = fill.opacity; }
     if (animation.loop || elapsed < totalDuration) requestAnimationFrame(tick);
   };

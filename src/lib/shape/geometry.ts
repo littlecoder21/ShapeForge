@@ -169,6 +169,8 @@ export type ShapeModel = {
   fillRule?: FillRule;
   /** 'outer' = computed complement of the page's shapes (read-only geometry) */
   derived?: 'outer';
+  /** a freehand drawing: shown on the artboard with its real stroke colour / width (not the editor outline style) */
+  ink?: boolean;
 };
 
 export const ringsOf = (s: Pick<ShapeModel, 'points' | 'extra'>): Point[][] => [s.points, ...(s.extra ?? [])];

@@ -2,15 +2,20 @@ import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayou
 import { Maximize, Minus, Plus } from 'lucide-react';
 import { H, W } from '../../lib/shape/constants';
 import { fmt, getHandles, isStraightSegment, pathFromPoints, pathOfShape, shapeBounds, type Box, type Point, type ShapeModel } from '../../lib/shape/geometry';
+import { StrokeSampler, readPressure } from '../text/freehand';
+import { analyzeStroke, roundPoints, type PerfectKind, type Perfected } from '../draw/recognize';
+import { createRouteSampler, type RouteDash, type RoutePoint } from '../draw/route';
+import DrawAssist from './DrawAssist';
+import './stage-draw.css';
 import { paintedMarkup, paintedTextMarkup, type Painted, type PaintedText } from '../../lib/shape/paintMarkup';
-import StaticShape from './StaticShape';
+import StaticShape, { inkStyleOf } from './StaticShape';
 import TextArtboardObject from './TextArtboardObject';
 import NodeMenu from './NodeMenu';
 import NodeBar from './NodeBar';
 import {
-  angleDeg, boundsCenter, deleteNode, deleteNodes, dist, handlePolar, hitTest, insertOnSegment, matRotateAbout, matTranslate, moveHandle, moveNodeTo, moveNodesBy, neighborOf, pointInShape,
+  angleDeg, boundsCenter, deleteNode, deleteNodes, dist, handlePolar, hitTest, insertOnSegment, matRotateAbout, matTranslate, moveHandle, moveNodeTo, moveNodesBy, neighborOf,
   partPoint, partOffsetPx, scaleFromHandle, selectedNode, setNodeMode, snapHandle, snapNode, snapTranslate, transformShape, BBOX_PARTS,
-  selectedIndices, setNodesLocked, toggleInSelection, type BBoxPart, type Guide, type Hit, type PointerKind, type Selection, type Tool,
+  selectedIndices, setNodesLocked, shapeHit, toggleInSelection, type BBoxPart, type Guide, type Hit, type PointerKind, type Selection, type Tool,
 } from '../../lib/shape/edit';
 import type { EditorSettings } from '../../lib/shape/settings';
 import { clampViewport, fitViewport, fitZoom, nextStop, pinchViewport, screenToCanvas, zoomAt, type V2, type Viewport } from '../../lib/shape/viewport';
@@ -31,7 +36,17 @@ type Props = {
   onPickShape: (id: string) => void;
   onAddShape: (shape: ShapeModel, sel?: Selection) => void;
   onAnnounce: (message: string) => void;
+  /** numbered draw-order points (1, 2, 3 …) of the active shape; `editing` lets you tap the outline to add and drag to move them */
+  route?: { points: RoutePoint[]; editing: boolean; selectedId: string | null; headT: number | null; dash: RouteDash | null } | null;
+  onRouteSelect?: (id: string | null) => void;
+  onRouteAdd?: (t: number) => void;
+  /** `live` while dragging a pin, `end` when it is released */
+  onRouteMove?: (id: string, t: number, phase: 'live' | 'end') => void;
+  /** stroke-order numbers for the active text object (markup in the text's own coordinate space) */
+  textMarkers?: string | null;
 };
+
+type DrawAssistState = { options: Perfected[]; chosen: PerfectKind; guess: PerfectKind | null; prevId: string | undefined; forId: string | undefined | null };
 
 type G =
   | { t: 'idle' } | { t: 'locked' }
@@ -43,6 +58,8 @@ type G =
   | { t: 'handle'; id: number; index: number; side: 'in' | 'out'; before: ShapeModel; startH: V2; startC: V2; dirty: boolean }
   | { t: 'pen'; id: number; index: number; before: ShapeModel; origin: V2; startC: V2; dirty: boolean }
   | { t: 'line'; id: number; before: ShapeModel; start: V2; end: V2; dirty: boolean }
+  | { t: 'draw'; id: number; sampler: StrokeSampler; anchor: V2; timer: number; snapped: Perfected | null }
+  | { t: 'pin'; id: number; pinId: string; last: number | null; dirty: boolean }
   | { t: 'bbox'; id: number; part: BBoxPart | 'move'; before: ShapeModel; bounds: Box; startC: V2; g0: V2; dirty: boolean };
 
 const THRESHOLD: Record<PointerKind, number> = { touch: 9, pen: 6, mouse: 3 };
@@ -74,14 +91,17 @@ const ArtboardLayer = memo(function ArtboardLayer({ showGrid, step, minor, backg
   </g>;
 });
 
-const ShapeLayer = memo(function ShapeLayer({ shape, d, polygonPoints, painted, paintedText, fill, fillRule, strokeDraw }: { shape: ShapeModel; d: string; polygonPoints: string | null; painted: Painted | null; paintedText: PaintedText | null; fill: string; fillRule?: ShapeModel['fillRule']; strokeDraw: number | null }) {
+const ShapeLayer = memo(function ShapeLayer({ shape, d, polygonPoints, painted, paintedText, fill, fillRule, strokeDraw, routeDash, markers }: { shape: ShapeModel; d: string; polygonPoints: string | null; painted: Painted | null; paintedText: PaintedText | null; fill: string; fillRule?: ShapeModel['fillRule']; strokeDraw: number | null; routeDash: RouteDash | null; markers?: string | null }) {
   const cls = `shape-fill${painted ? ' painted' : ''}`;
-  const drawStyle = strokeDraw === null ? undefined : { strokeDasharray: 1, strokeDashoffset: 1 - strokeDraw };
+  const ink = inkStyleOf(shape);
+  const drawStyle: CSSProperties | undefined = routeDash ? { strokeDasharray: routeDash.array, strokeDashoffset: routeDash.offset, ...(routeDash.visible ? {} : { strokeOpacity: 0 }) }
+    : strokeDraw === null ? undefined : { strokeDasharray: 1, strokeDashoffset: 1 - strokeDraw };
+  const pathLen = strokeDraw === null && !routeDash ? undefined : 1;
   return <g>
-    {shape.text && <TextArtboardObject text={shape.text} points={shape.points} />}
+    {shape.text && <TextArtboardObject text={shape.text} points={shape.points} markers={markers} />}
     {shape.text && paintedText && <g pointerEvents="none"><defs dangerouslySetInnerHTML={{ __html: paintedText.defs }} /><g dangerouslySetInnerHTML={{ __html: paintedText.body }} /></g>}
     {!shape.text && painted && <g transform={`translate(${painted.x} ${painted.y})`} pointerEvents="none"><defs dangerouslySetInnerHTML={{ __html: painted.defs }} /><g dangerouslySetInnerHTML={{ __html: painted.body }} /></g>}
-    {polygonPoints ? <polygon className={cls} points={polygonPoints} pathLength={strokeDraw === null ? undefined : 1} fillRule={fillRule} style={{ ...(shape.text ? { fill: 'transparent' } : painted ? {} : { fill }), ...drawStyle }} /> : <path className={cls} d={d} pathLength={strokeDraw === null ? undefined : 1} fillRule={fillRule} style={{ ...(shape.text ? { fill: 'transparent' } : painted ? {} : { fill }), ...drawStyle }} />}
+    {polygonPoints ? <polygon className={cls} points={polygonPoints} pathLength={pathLen} fillRule={fillRule} style={{ ...(shape.text ? { fill: 'transparent' } : painted ? {} : { fill }), ...ink, ...drawStyle }} /> : <path className={cls} d={d} pathLength={pathLen} fillRule={fillRule} style={{ ...(shape.text ? { fill: 'transparent' } : painted ? {} : { fill }), ...ink, ...drawStyle }} />}
   </g>;
 });
 
@@ -100,6 +120,7 @@ const Stage = forwardRef<StageHandle, Props>(function Stage(props, ref) {
   const animRef = useRef(0);
   const rafRef = useRef(0);
   const pointers = useRef(new Map<number, V2 & { type: PointerKind }>());
+  const routeSamplerRef = useRef<ReturnType<typeof createRouteSampler>>(null);
   const gest = useRef<G>({ t: 'idle' });
   const mods = useRef({ shift: false, alt: false });
   const space = useRef(false);
@@ -108,6 +129,9 @@ const Stage = forwardRef<StageHandle, Props>(function Stage(props, ref) {
   const [guides, setGuides] = useState<Guide[]>([]);
   const [nodeMenu, setNodeMenu] = useState<{ x: number; y: number; index: number } | null>(null);
   const [linePreview, setLinePreview] = useState<{ start: V2; end: V2 } | null>(null);
+  const [drawPath, setDrawPath] = useState('');
+  const [snap, setSnap] = useState<{ d: string; closed: boolean } | null>(null);
+  const [assist, setAssist] = useState<DrawAssistState | null>(null);
 
   /* ───── viewport (imperative: never goes through React state while a gesture runs) ───── */
   const applyView = useCallback((v: Viewport) => {
@@ -199,10 +223,10 @@ const Stage = forwardRef<StageHandle, Props>(function Stage(props, ref) {
     for (let i = P.shapeOrder.length - 1; i >= 0; i--) {
       const id = P.shapeOrder[i];
       if (id === P.shape.id) {
-        if (!P.shape.hidden && pointInShape(P.shape, c)) return active ?? { kind: 'shape' };
+        if (!P.shape.hidden && shapeHit(P.shape, c, 11 / vpRef.current.zoom)) return active ?? { kind: 'shape' };
       } else {
         const other = byId.get(id);
-        if (other && !other.hidden && pointInShape(other, c)) return { kind: 'other', id };
+        if (other && !other.hidden && shapeHit(other, c, 11 / vpRef.current.zoom)) return { kind: 'other', id };
       }
     }
     return active;
@@ -212,6 +236,7 @@ const Stage = forwardRef<StageHandle, Props>(function Stage(props, ref) {
   const revert = (g: G) => {
     if (g.t === 'node' || g.t === 'nodes' || g.t === 'handle' || g.t === 'pen' || g.t === 'bbox') { if (g.dirty) propsRef.current.onPreview(g.before); }
     if (g.t === 'line') setLinePreview(null);
+    if (g.t === 'draw') { window.clearTimeout(g.timer); setDrawPath(''); setSnap(null); }
     showGuides([]); setHud(null);
   };
 
@@ -239,8 +264,56 @@ const Stage = forwardRef<StageHandle, Props>(function Stage(props, ref) {
     else P.onAddShape(next, { kind: 'node', index: points.length - 1 });
   };
 
+  /** id of the numbered route pin under a screen point (finger-sized), or null */
+  const pinAt = (s: V2): string | null => {
+    const P = propsRef.current, sam = routeSamplerRef.current, vp = vpRef.current;
+    if (!P.route?.editing || !sam) return null;
+    let best: string | null = null, bestDist = 24;
+    for (const rp of P.route.points) {
+      const q = sam.pointAt(rp.t), dd = Math.hypot(q.x * vp.zoom + vp.x - s.x, q.y * vp.zoom + vp.y - s.y);
+      if (dd <= bestDist) { bestDist = dd; best = rp.id; }
+    }
+    return best;
+  };
+
+  /* ───── Draw tool: freehand → shape on the page, with hold-to-snap and one-tap "perfect" ───── */
+  const holdSnap = (g: Extract<G, { t: 'draw' }>) => {
+    if (gest.current !== g) return;
+    const analysis = analyzeStroke(g.sampler.points);
+    const best = analysis?.guess ? analysis.options[0] : null;
+    if (!best) return;
+    g.snapped = best;
+    setSnap({ d: pathFromPoints(best.points, best.closed, true, 2), closed: best.closed });
+    setHud(`${best.label} · lift to keep`);
+    try { navigator.vibrate?.(8); } catch { /* not supported */ }
+  };
+  const commitDraw = (sampler: StrokeSampler, snapped: Perfected | null) => {
+    const P = propsRef.current, st = P.settings;
+    const analysis = analyzeStroke(sampler.finish());
+    if (!analysis) return;
+    const smooth = analysis.options.find(option => option.kind === 'smooth') ?? analysis.options[0];
+    const chosen = snapped ?? (st.drawAuto === 'auto' && analysis.guess ? analysis.options[0] : smooth);
+    const next: ShapeModel = {
+      name: chosen.kind === 'smooth' ? 'Drawing' : chosen.label, kind: 'path', points: roundPoints(chosen.points), closed: chosen.closed,
+      fill: chosen.closed && st.drawFill ? st.drawColor : 'none', stroke: st.drawColor, strokeWidth: st.drawWidth, ink: true,
+    };
+    P.onAddShape(next, { kind: 'none' });
+    if (st.drawAuto !== 'off' && analysis.options.length > 1) setAssist({ options: analysis.options, chosen: chosen.kind, guess: analysis.guess, prevId: P.shape.id, forId: null });
+  };
+  const pickPerfect = (option: Perfected) => {
+    const P = propsRef.current;
+    P.onCommit({ ...P.shape, name: option.kind === 'smooth' ? 'Drawing' : option.label, kind: 'path', points: roundPoints(option.points), extra: undefined, closed: option.closed }, { kind: 'none' });
+    setAssist(a => a && { ...a, chosen: option.kind });
+  };
+
   const handleTap = (g: Extract<G, { t: 'pending' }>) => {
     const P = propsRef.current, now = performance.now(), c = screenToCanvas(vpRef.current, g.s.x, g.s.y);
+    if (P.route?.editing && P.tool === 'Select' && routeSamplerRef.current) {
+      const pin = pinAt(g.s);
+      if (pin) { P.onRouteSelect?.(pin); return; }
+      const near = routeSamplerRef.current.nearest(c.x, c.y);
+      if (near.distance * vpRef.current.zoom < 30) { P.onRouteAdd?.(near.t); return; }
+    }
     const prevTap = lastTap.current;
     const dbl = !!prevTap && now - prevTap.time < 320 && dist(prevTap.s, g.s) < 26;
     lastTap.current = { time: now, s: g.s, hit: g.hit };
@@ -265,6 +338,10 @@ const Stage = forwardRef<StageHandle, Props>(function Stage(props, ref) {
   const startFromPending = (g: Extract<G, { t: 'pending' }>) => {
     const P = propsRef.current, vp = vpRef.current, c0 = screenToCanvas(vp, g.s.x, g.s.y), before = P.shape, hit = g.hit;
     const panIt = () => { gest.current = { t: 'pan', id: g.id, s: g.s, vp: { ...vp } }; userMoved.current = true; };
+    if (P.route?.editing && P.tool === 'Select') {
+      const pin = pinAt(g.s);
+      if (pin) { P.onRouteSelect?.(pin); gest.current = { t: 'pin', id: g.id, pinId: pin, last: null, dirty: false }; return; }
+    }
     if (P.tool === 'Pen' && (!hit || hit.kind !== 'node')) {
       const continuing = before.name === 'Custom path' && before.kind === 'path' && !before.closed;
       const pts = continuing ? before.points : [];
@@ -325,6 +402,7 @@ const Stage = forwardRef<StageHandle, Props>(function Stage(props, ref) {
     if (g.t === 'idle' || g.t === 'locked') return;
     const cur = pointers.current.get(g.id);
     if (!cur) return;
+    if (g.t === 'draw') { setDrawPath(g.sampler.previewPath()); return; }
     if (g.t === 'pending') {
       if (Math.hypot(cur.x - g.s.x, cur.y - g.s.y) < THRESHOLD[g.ptr]) return;
       startFromPending(g);
@@ -335,7 +413,15 @@ const Stage = forwardRef<StageHandle, Props>(function Stage(props, ref) {
     const c = screenToCanvas(vp, cur.x, cur.y), m = mods.current;
     const st = P.settings;
 
-    if (g.t === 'line') {
+    if (g.t === 'pin') {
+      const sam = routeSamplerRef.current;
+      if (sam) {
+        const hit = sam.nearest(c.x, c.y);
+        g.last = hit.t; g.dirty = true;
+        P.onRouteMove?.(g.pinId, hit.t, 'live');
+        setHud(`Point · ${Math.round(hit.t * 100)}% along the path`);
+      }
+    } else if (g.t === 'line') {
       const { p } = snapNode(c, { index: -1, points: [], closed: false, zoom: vp.zoom, settings: st, shift: m.shift, alt: m.alt });
       g.end = p;
       g.dirty = dist(g.start, p) >= 1;
@@ -409,6 +495,15 @@ const Stage = forwardRef<StageHandle, Props>(function Stage(props, ref) {
       setLinePreview({ start, end: start });
       return;
     }
+    if (tool === 'Draw') {
+      const st = propsRef.current.settings, vp = vpRef.current, c = screenToCanvas(vp, s.x, s.y);
+      const sampler = new StrokeSampler({ stabilization: st.drawSmooth, smoothing: 0.3, minDistance: Math.min(4, Math.max(0.5, 1.4 / vp.zoom)) });
+      sampler.add(c.x, c.y, readPressure(e.nativeEvent));
+      const g: Extract<G, { t: 'draw' }> = { t: 'draw', id: e.pointerId, sampler, anchor: s, timer: 0, snapped: null };
+      if (st.drawHold) g.timer = window.setTimeout(() => holdSnap(g), 520);
+      gest.current = g; setAssist(null); setDrawPath('');
+      return;
+    }
     gest.current = { t: 'pending', id: e.pointerId, s, hit: doHit(s, type), ptr: type };
   };
   const onMove = (e: RPointerEvent) => {
@@ -417,13 +512,27 @@ const Stage = forwardRef<StageHandle, Props>(function Stage(props, ref) {
     if (!known) {
       if (e.pointerType === 'mouse' && gest.current.t === 'idle' && wrapRef.current && !space.current) {
         const s = local(e), hit = tool === 'Hand' ? null : doHit(s, 'mouse');
-        wrapRef.current.style.cursor = tool === 'Hand' ? 'grab' : tool === 'Pen' || tool === 'Line' ? 'crosshair'
+        wrapRef.current.style.cursor = tool === 'Hand' ? 'grab' : tool === 'Pen' || tool === 'Line' || tool === 'Draw' ? 'crosshair'
           : hit?.kind === 'handle' ? 'crosshair' : hit?.kind === 'node' ? 'grab' : hit?.kind === 'bbox' ? CURSORS[hit.part]
           : hit?.kind === 'segment' ? 'pointer' : hit?.kind === 'shape' && selection.kind === 'shape' ? 'move' : '';
       }
       return;
     }
     const s = local(e); known.x = s.x; known.y = s.y;
+    const dg = gest.current;
+    if (dg.t === 'draw' && dg.id === e.pointerId) {
+      const r = wrapRef.current!.getBoundingClientRect(), vp = vpRef.current;
+      const list = e.nativeEvent.getCoalescedEvents?.() ?? [];
+      for (const ev of list.length ? list : [e.nativeEvent]) {
+        const c = screenToCanvas(vp, ev.clientX - r.left, ev.clientY - r.top);
+        dg.sampler.add(c.x, c.y, readPressure(ev));
+      }
+      if (dist(s, dg.anchor) > 5) {
+        dg.anchor = s; window.clearTimeout(dg.timer);
+        if (dg.snapped) { dg.snapped = null; setSnap(null); setHud(null); }
+        if (propsRef.current.settings.drawHold) dg.timer = window.setTimeout(() => holdSnap(dg), 520);
+      }
+    }
     schedule();
   };
   const finish = (e: RPointerEvent, cancelled: boolean) => {
@@ -441,6 +550,17 @@ const Stage = forwardRef<StageHandle, Props>(function Stage(props, ref) {
       if (g.id === e.pointerId) { gest.current = { t: 'idle' }; if (!cancelled) handleTap(g); }
     } else if (g.t === 'pan') {
       if (g.id === e.pointerId) gest.current = { t: 'idle' };
+    } else if (g.t === 'draw') {
+      if (g.id === e.pointerId) {
+        window.clearTimeout(g.timer);
+        gest.current = { t: 'idle' }; setDrawPath(''); setSnap(null); setHud(null);
+        if (!cancelled) commitDraw(g.sampler, g.snapped);
+      }
+    } else if (g.t === 'pin') {
+      if (g.id === e.pointerId) {
+        gest.current = { t: 'idle' }; setHud(null);
+        if (g.dirty && g.last !== null) P.onRouteMove?.(g.pinId, g.last, 'end');
+      }
     } else if (g.t === 'line') {
       if (g.id === e.pointerId && !cancelled && g.dirty) {
         const P = propsRef.current;
@@ -467,6 +587,17 @@ const Stage = forwardRef<StageHandle, Props>(function Stage(props, ref) {
 
   /* ───── render ───── */
   const d = useMemo(() => pathOfShape(shape), [shape.points, shape.extra, shape.closed, shape.kind]);
+  const hasRoute = !!props.route;
+  const routeSampler = useMemo(() => (hasRoute ? createRouteSampler(d) : null), [d, hasRoute]);
+  routeSamplerRef.current = routeSampler;
+  useEffect(() => {
+    setAssist(a => {
+      if (!a) return a;
+      if (a.forId === null) return shape.id !== a.prevId ? { ...a, forId: shape.id } : a;
+      return a.forId === shape.id ? a : null;
+    });
+  }, [shape.id]);
+  useEffect(() => { if (tool !== 'Draw') setAssist(null); }, [tool]);
   const dots = useMemo(() => shape.hidden || shape.locked ? '' : shape.points.map(p => `M${p.x} ${p.y}h.01`).join(''), [shape.points, shape.hidden, shape.locked]);
   const otherById = useMemo(() => new Map(props.others.map(other => [other.id, other])), [props.others]);
   const bounds = useMemo(() => (selection.kind === 'shape' && !shape.locked && !shape.hidden ? shapeBounds(shape) : null), [selection.kind, shape]);
@@ -488,7 +619,7 @@ const Stage = forwardRef<StageHandle, Props>(function Stage(props, ref) {
         <ArtboardLayer showGrid={props.showGrid} step={gridStep} minor={showMinor} background={props.pageBackground} />
         {!shape.hidden && shape.box && (shape.frame ?? 'box') === 'box' && <rect className="frame-box" x={shape.box.x} y={shape.box.y} width={shape.box.w} height={shape.box.h} />}
         {props.shapeOrder.map(id => id === shape.id
-          ? (!shape.hidden && <ShapeLayer key={id} shape={shape} d={d} polygonPoints={props.polygonPoints} painted={painted} paintedText={paintedText} fill={shape.fill} fillRule={shape.fillRule} strokeDraw={props.strokeDraw} />)
+          ? (!shape.hidden && <ShapeLayer key={id} shape={shape} d={d} polygonPoints={props.polygonPoints} painted={painted} paintedText={paintedText} fill={shape.fill} fillRule={shape.fillRule} strokeDraw={props.strokeDraw} routeDash={props.route?.dash ?? null} markers={props.textMarkers} />)
           : (() => { const other = otherById.get(id); return other && !other.hidden ? <StaticShape key={id} shape={other} /> : null; })())}
         {linePreview && <path className="line-preview" d={`M${linePreview.start.x} ${linePreview.start.y}L${linePreview.end.x} ${linePreview.end.y}`} fill="none" stroke={shape.stroke === 'none' ? shape.fill : shape.stroke} strokeWidth={shape.strokeWidth || 1} />}
         {dots && <><path className="dots-ring" d={dots} style={{ strokeWidth: settings.nodeSize + 4 }} /><path className="dots-fill" d={dots} style={{ strokeWidth: settings.nodeSize }} /></>}
@@ -528,6 +659,16 @@ const Stage = forwardRef<StageHandle, Props>(function Stage(props, ref) {
             </g>
           </g>;
         })}
+        {props.route && routeSampler && props.route.points.map((rp, i, all) => {
+          const pos = routeSampler.pointAt(rp.t), last = i === all.length - 1 && all.length > 1, selected = props.route!.selectedId === rp.id;
+          return <g key={rp.id} transform={`translate(${pos.x} ${pos.y})`} pointerEvents="none" data-testid={`route-pin-${i + 1}`}><g style={INV}>
+            {last ? <rect className={`rt-pin rt-end${selected ? ' sel' : ''}`} x={-11} y={-11} width={22} height={22} rx={4} /> : <circle className={`rt-pin rt-start${selected ? ' sel' : ''}${rp.lift ? ' lift' : ''}`} r={11} />}
+            <text className="rt-num" textAnchor="middle" dominantBaseline="central">{i + 1}</text>
+          </g></g>;
+        })}
+        {props.route && routeSampler && props.route.headT !== null && (() => { const q = routeSampler.pointAt(props.route!.headT!); return <g transform={`translate(${q.x} ${q.y})`} pointerEvents="none"><g style={INV}><circle className="rt-head-halo" r={11} /><circle className="rt-head" r={4.5} /></g></g>; })()}
+        {drawPath && <path className="draw-live" d={drawPath} fill="none" stroke={settings.drawColor} strokeWidth={settings.drawWidth} strokeLinecap="round" strokeLinejoin="round" style={{ opacity: snap ? 0.3 : 1 }} />}
+        {snap && <path className="draw-snap" d={snap.d} fill="none" stroke={settings.drawColor} strokeWidth={settings.drawWidth} strokeLinecap="round" strokeLinejoin="round" />}
         {guides.map((g, i) => <g key={i}>
           <line className={`guide ${g.kind}`} x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2} />
           {g.label && <g transform={`translate(${(g.x1 + g.x2) / 2} ${(g.y1 + g.y2) / 2})`}><text className="glabel" x={7} y={-7} style={INV}>{g.label}</text></g>}
@@ -556,6 +697,7 @@ const Stage = forwardRef<StageHandle, Props>(function Stage(props, ref) {
         if (result.skipped) props.onAnnounce(`${result.skipped} locked node${result.skipped > 1 ? 's' : ''} kept`);
         setNodeMenu(null);
       }} onClose={() => setNodeMenu(null)} />}
+    {assist && assist.forId === shape.id && <DrawAssist options={assist.options} chosen={assist.chosen} guess={assist.guess} onPick={pickPerfect} onDismiss={() => setAssist(null)} />}
     <div className="hud" ref={hudRef} aria-live="off" />
     <div className="zoom-hud" onPointerDown={e => e.stopPropagation()} role="group" aria-label="Zoom">
       <button type="button" onClick={() => zoomStep(-1)} aria-label="Zoom out" data-testid="zoom-out"><Minus /></button>

@@ -1,7 +1,12 @@
-import { memo, useMemo } from 'react';
+import { memo, useMemo, type CSSProperties } from 'react';
 import { pathOfShape, type ShapeModel } from '../../lib/shape/geometry';
 import { paintedMarkup, paintedTextMarkup } from '../../lib/shape/paintMarkup';
 import TextArtboardObject from './TextArtboardObject';
+
+/** Freehand drawings show their real stroke (colour, width, round caps) instead of the editor's outline style. */
+export const inkStyleOf = (shape: ShapeModel): CSSProperties | undefined => shape.ink
+  ? { stroke: shape.stroke, strokeWidth: shape.strokeWidth, vectorEffect: 'none', strokeLinecap: 'round', strokeLinejoin: 'round', fillOpacity: 1 }
+  : undefined;
 
 /** A non-active shape on the page: drawn flat (fill + gradient), no handles. Tap it to make it the active shape. */
 const StaticShape = memo(function StaticShape({ shape }: { shape: ShapeModel }) {
@@ -14,7 +19,7 @@ const StaticShape = memo(function StaticShape({ shape }: { shape: ShapeModel }) 
       {paintedText && <g pointerEvents="none"><defs dangerouslySetInnerHTML={{ __html: paintedText.defs }} /><g dangerouslySetInnerHTML={{ __html: paintedText.body }} /></g>}
     </> : <>
       {painted && <g transform={`translate(${painted.x} ${painted.y})`} pointerEvents="none"><defs dangerouslySetInnerHTML={{ __html: painted.defs }} /><g dangerouslySetInnerHTML={{ __html: painted.body }} /></g>}
-      <path className={`shape-fill other${painted ? ' painted' : ''}`} d={d} style={painted ? undefined : { fill: shape.fill }} fillRule={shape.fillRule} />
+      <path className={`shape-fill other${painted ? ' painted' : ''}`} d={d} style={painted ? undefined : { fill: shape.fill, ...inkStyleOf(shape) }} fillRule={shape.fillRule} />
     </>}
   </g>;
 });

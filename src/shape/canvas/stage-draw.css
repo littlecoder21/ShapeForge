@@ -1,0 +1,31 @@
+/* Draw tool, one-tap "perfect" bar and numbered route pins (1, 2, 3 …) */
+.draw-live, .draw-snap { pointer-events: none; }
+.draw-snap { filter: drop-shadow(0 0 7px #69dfb5aa); }
+.stage[data-tool="Draw"] { cursor: crosshair; }
+
+.rt-pin { fill: #3ecf9d; stroke: #0b1511; stroke-width: 2; }
+.rt-pin.rt-end { fill: #e9c75b; }
+.rt-pin.lift { stroke-dasharray: 3 2.5; fill: #8fa3ff; }
+.rt-pin.sel { stroke: #fff; stroke-width: 3; }
+.rt-num { font: 700 12px var(--app-font-mono, ui-monospace, monospace); fill: #06130d; pointer-events: none; user-select: none; }
+.rt-head { fill: #fff; stroke: #0b1511; stroke-width: 1.5; }
+.rt-head-halo { fill: #69dfb544; }
+
+.draw-assist {
+  position: absolute; left: 0; right: 0; bottom: 64px; margin-inline: auto; width: fit-content; z-index: 6;
+  display: flex; align-items: center; gap: 8px; max-width: calc(100% - 20px);
+  padding: 6px 6px 6px 12px; border: 1px solid #3a574d; border-radius: 24px;
+  background: #121a17f2; box-shadow: 0 8px 28px #000b; backdrop-filter: blur(8px);
+  animation: da-in .24s cubic-bezier(.2, .9, .3, 1.15);
+}
+@keyframes da-in { from { opacity: 0; transform: translateY(10px) scale(.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
+.da-title { display: inline-flex; align-items: center; gap: 5px; flex: none; color: #8fe8c6; font: 600 10px var(--app-font-mono, ui-monospace, monospace); letter-spacing: .07em; text-transform: uppercase; }
+.da-title svg { width: 13px; height: 13px; }
+.da-chips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; min-width: 0; }
+.da-chips::-webkit-scrollbar { display: none; }
+.da-chip { flex: none; min-height: 34px; padding: 0 13px; border: 1px solid #33433d; border-radius: 17px; background: #1a2420; color: #d3efe3; font-size: 12px; cursor: pointer; }
+.da-chip.guess { border-color: #69dfb5; box-shadow: 0 0 0 2px #69dfb52e; }
+.da-chip.on { border-color: #69dfb5; background: #69dfb5; color: #06130d; font-weight: 700; }
+.da-x { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 50%; background: transparent; color: #8d9aa3; cursor: pointer; }
+.da-x svg { width: 16px; height: 16px; }
+@media (prefers-reduced-motion: reduce) { .draw-assist { animation: none; } }

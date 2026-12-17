@@ -14,6 +14,13 @@ export type EditorSettings = {
   snapPx: number;        // magnet distance in screen px
   penMode: 'corner' | 'smooth';
   lockRatio: boolean; fromCenter: boolean;
+  /* Draw tool */
+  drawColor: string;
+  drawWidth: number;       // artboard units
+  drawSmooth: number;      // 0..1 hand stabilisation while drawing
+  drawAuto: 'suggest' | 'auto' | 'off'; // what happens when you lift the pen
+  drawHold: boolean;       // hold still at the end of a stroke to snap it
+  drawFill: boolean;       // fill closed drawings with the colour
 };
 
 export const DEFAULT_SETTINGS: EditorSettings = {
@@ -21,6 +28,7 @@ export const DEFAULT_SETTINGS: EditorSettings = {
   snapOn: true, snapGrid: false, gridSize: 25, snapH: false, snapV: false,
   snapAngle: false, angleStep: 15, snapNode: true, snapCenter: true, assist: true, guides: true, snapPx: 8,
   penMode: 'corner', lockRatio: true, fromCenter: false,
+  drawColor: '#9bf0d0', drawWidth: 6, drawSmooth: 0.35, drawAuto: 'suggest', drawHold: true, drawFill: false,
 };
 
 const KEY = 'shapeforge.editor.v1';

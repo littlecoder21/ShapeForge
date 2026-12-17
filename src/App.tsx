@@ -1,10 +1,10 @@
 import { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   ArrowDownToLine, Check, ChevronUp, Code2, Copy, Download, Grid2X2, Hand, Magnet, MousePointer2, Move, PanelBottomClose, PanelBottomOpen, PenTool, Plus, Redo2, ScanLine, Shapes, SlidersHorizontal, Slash, Trash2,
-  Palette, Sparkles, Undo2, Waves, X, Crosshair, Type,
+  Palette, Sparkles, Undo2, Waves, X, Crosshair, Type, Brush,
 } from 'lucide-react';
 import { exportCode, exportPageSvg, makeShape, polygonOutputPoints, type Point, type ShapeModel, type TextShapeData, type TextVectorGlyph, type Unit } from './lib/shape/geometry';
-import { animatedFillOpacity, animatedShapeAt, animatedStrokeDraw, combineAnimatedHtml, exportAnimatedHtmlParts, type AnimatedShape, type ShapeAnimation } from './lib/shape/animation';
+import { animatedFillOpacity, animatedRouteDash, animatedRouteHead, animatedShapeAt, animatedStrokeDraw, combineAnimatedHtml, exportAnimatedHtmlParts, type AnimatedShape, type ShapeAnimation } from './lib/shape/animation';
 import { NONE, nudgeNode, deleteNode, deleteNodes, moveNodesBy, selectAllNodes, selectedIndices, setNodesLocked, toggleInSelection, type Selection, type Tool } from './lib/shape/edit';
 import { DEFAULT_WAVE, buildWaveShape, clampWave, type WaveParams } from './lib/shape/wave';
 import { unifyShapes } from './lib/shape/union';
@@ -23,6 +23,8 @@ import BoundaryPanel from './shape/panels/BoundaryPanel';
 import EditorPanel from './shape/panels/EditorPanel';
 import AnimationPanel, { shapeAnimation } from './shape/panels/AnimationPanel';
 import TextSvgPanel from './shape/panels/TextSvgPanel';
+import DrawPanel from './shape/panels/DrawPanel';
+import { addRoutePoint, moveRoutePoint } from './shape/draw/route';
 import { transformContourPoint } from './shape/panels/textSvgGeometry';
 import './index.css';
 
@@ -31,8 +33,8 @@ const GradientStudio = lazy(() => import('./gradient/GradientStudio'));
 
 const FORMATS = ['SVG', 'PAGE SVG', 'SVG PATH', 'CSS PATH', 'POLYGON', 'REACT', 'HTML + CSS', 'JSON'];
 const LIBRARY = ['Rectangle', 'Rounded rectangle', 'Half circle', 'Ellipse', 'Triangle', 'Diamond', 'Pentagon', 'Hexagon', 'Octagon', 'Star', 'Heart', 'Arrow', 'Cross', 'Trapezoid', 'Parallelogram', 'Circle'];
-type Tab = 'page' | 'node' | 'shape' | 'wave' | 'outer' | 'text-svg' | 'animation' | 'editor';
-const TABS: { id: Tab; label: string }[] = [{ id: 'page', label: 'Page' }, { id: 'node', label: 'Node' }, { id: 'shape', label: 'Shape' }, { id: 'wave', label: 'Wave' }, { id: 'outer', label: 'Import' }, { id: 'text-svg', label: 'Text SVG' }, { id: 'animation', label: 'Animate' }, { id: 'editor', label: 'Editor' }];
+type Tab = 'page' | 'node' | 'shape' | 'draw' | 'wave' | 'outer' | 'text-svg' | 'animation' | 'editor';
+const TABS: { id: Tab; label: string }[] = [{ id: 'page', label: 'Page' }, { id: 'node', label: 'Node' }, { id: 'shape', label: 'Shape' }, { id: 'draw', label: 'Draw' }, { id: 'wave', label: 'Wave' }, { id: 'outer', label: 'Import' }, { id: 'text-svg', label: 'Text SVG' }, { id: 'animation', label: 'Animate' }, { id: 'editor', label: 'Editor' }];
 const POLYGON_SAMPLE_STEPS = [4, 8, 12, 16, 24, 32, 48, 64, 96, 128];
 
 function useMedia(query: string) {
@@ -71,10 +73,15 @@ function App() {
   const [animationPreviewing, setAnimationPreviewing] = useState(false);
   const [outputCollapsed, setOutputCollapsed] = useState(false);
   const [multiSelect, setMultiSelect] = useState(false);
+  const [routeEditing, setRouteEditing] = useState(false);
+  const [routeSelectedId, setRouteSelectedId] = useState<string | null>(null);
+  const [textMarkers, setTextMarkers] = useState<string | null>(null);
   const [studio, setStudio] = useState(() => typeof location !== 'undefined' && location.hash === '#gradient');
 
   const isNarrow = useMedia('(max-width: 900px)');
   const isPhone = useMedia('(max-width: 640px)');
+  const isNarrowRef = useRef(isNarrow);
+  isNarrowRef.current = isNarrow;
   const stageRef = useRef<StageHandle>(null);
   const waveAddedPreview = useRef(false);
   const autoDock = useRef(true);
@@ -142,6 +149,25 @@ function App() {
   const setAnimation = useCallback((next: ShapeAnimation) => commit({ ...shape, animation: next } as AnimatedShape as ShapeModel), [commit, shape]);
   const liveAnimation = useCallback((next: ShapeAnimation) => documentState.live({ ...shape, animation: next } as AnimatedShape as ShapeModel, shape), [documentState.live, shape]);
 
+  /* numbered draw-order points: tapping / dragging on the artboard edits the active shape's route */
+  const routeAdd = useCallback((t: number) => {
+    if (!animation?.route) return;
+    const next = addRoutePoint(animation.route, t);
+    setAnimation({ ...animation, route: next });
+    setRouteSelectedId(next.points[next.points.length - 1].id);
+  }, [animation, setAnimation]);
+  const routeMove = useCallback((id: string, t: number, phase: 'live' | 'end') => {
+    if (!animation?.route) return;
+    liveAnimation({ ...animation, route: moveRoutePoint(animation.route, id, t) });
+    if (phase === 'end') documentState.liveEnd();
+  }, [animation, liveAnimation, documentState.liveEnd]);
+  const liveText = useCallback((text: TextShapeData) => documentState.live({ ...shape, text, name: `Text · ${text.value.slice(0, 24) || 'Untitled'}` }, shape), [documentState.live, shape]);
+  /** "Draw on artboard" from Text SVG: switch to the Draw tool and get the panel out of the way */
+  const startDraw = useCallback(() => {
+    setTool('Draw'); setSelection(NONE);
+    if (isNarrowRef.current) { setDockOpen(false); autoDock.current = false; }
+  }, []);
+
   useEffect(() => {
     if (!animationPlaying || !animation) return;
     const started = performance.now() - animationElapsed.current;
@@ -178,6 +204,15 @@ function App() {
     ? animatedShapeAt(shape, animation, animationPlayhead)
     : shape, [shape, animation, animationPlayhead, animationPreviewing]);
   const isAnimationPreview = animationPreviewing && !!animation?.keyframes.length;
+  const routeData = animation?.route;
+  const showRoutePins = !!routeData && !isAnimationPreview && (tab === 'animation' || routeEditing);
+  const stageRoute = routeData && routeData.points.length ? {
+    points: showRoutePins ? routeData.points : [],
+    editing: routeEditing && tab === 'animation' && !isAnimationPreview && tool === 'Select',
+    selectedId: routeSelectedId,
+    headT: isAnimationPreview ? animatedRouteHead(animation, animationPlayhead) : null,
+    dash: isAnimationPreview ? animatedRouteDash(animation, animationPlayhead) : null,
+  } : null;
   const stagePolygonPoints = format === 'POLYGON' && animationPreviewShape.kind === 'path'
     ? polygonOutputPoints(animationPreviewShape.points, animationPreviewShape.closed, true, polygonSamples, tolerance).map(point => `${point.x},${point.y}`).join(' ')
     : null;
@@ -194,7 +229,7 @@ function App() {
 
   /* ───── selection → open the precision panel ───── */
   useEffect(() => {
-    if (selection.kind === 'none') return;
+    if (selection.kind === 'none' || tool === 'Draw') return;
     if (isNarrow) {
       if (!dockOpen && autoDock.current) { setTab('node'); setDockOpen(true); }
       else if (dockOpen && tab === 'shape') setTab('node');
@@ -216,7 +251,7 @@ function App() {
       if (mod && k === 'y') { e.preventDefault(); redo(); return; }
       if (mod && k === 'a') { e.preventDefault(); setSelection(selectAllNodes(shape)); setMultiSelect(true); return; }
       if (mod) return;
-      if (k === 'v') setTool('Select'); else if (k === 'p') setTool('Pen'); else if (k === 'h') setTool('Hand');
+      if (k === 'v') setTool('Select'); else if (k === 'p') setTool('Pen'); else if (k === 'h') setTool('Hand'); else if (k === 'd') setTool('Draw');
       else if (k === '0') stageRef.current?.fit(); else if (k === '1') stageRef.current?.reset();
       else if (k === '=' || k === '+') stageRef.current?.zoomIn(); else if (k === '-') stageRef.current?.zoomOut();
       else if (k === 'escape') setSelection(NONE);
@@ -326,7 +361,6 @@ function App() {
     setSelection({ kind: 'shape' });
     setTool('Select');
   };
-  const updateArtboardText = (text: TextShapeData) => commit({ ...shape, text, name: `Text · ${text.value.slice(0, 24) || 'Untitled'}` });
   const addTextGlyphShapes = (text: TextShapeData) => {
     const glyphs = text.vectorGlyphs ?? [];
     const scale = Math.min(1, 880 / text.width, 480 / text.height);
@@ -435,10 +469,12 @@ function App() {
       polygonSamples={polygonSamples} setPolygonSamples={setPolygonSamples} />;
     if (t === 'wave') return <WavePanel params={waveParams} active={!!shape.wave} fill={shape.fill} setFill={setFill} unit={unit} setUnit={setUnit} onLive={p => applyWave(p, 'live')} onLiveEnd={() => { if (waveAddedPreview.current) waveAddedPreview.current = false; else liveEnd(); }} onApply={p => applyWave(p, 'apply')} />;
     if (t === 'outer') return <BoundaryPanel onAddShapes={addImportedShapes} onExtractOuter={extractOuter} announce={announce} />;
-    if (t === 'text-svg') return <TextSvgPanel announce={announce} selectedShape={shape} onAddText={addTextToArtboard} onUpdateText={updateArtboardText} onAddGlyphShapes={addTextGlyphShapes} />;
+    if (t === 'draw') return <DrawPanel shape={shape} settings={settings} setSettings={setSettings} onCommit={commit} onUseDraw={startDraw} announce={announce} />;
+    if (t === 'text-svg') return <TextSvgPanel announce={announce} selectedShape={shape} onAddText={addTextToArtboard} onLiveText={liveText} onLiveEnd={liveEnd} onAddGlyphShapes={addTextGlyphShapes} onStartDraw={startDraw} onMarkers={setTextMarkers} />;
     if (t === 'animation') return <AnimationPanel shape={shape} animation={animation} playhead={animationPlayhead} playing={animationPlaying} previewing={animationPreviewing}
       onChange={setAnimation} onLiveChange={liveAnimation} onLiveEnd={liveEnd} onPlayhead={time => { animationElapsed.current = time; setAnimationPlayhead(time); setAnimationPlaying(false); }} onTogglePlay={toggleAnimationPlay}
-      onTogglePreview={() => { setAnimationPreviewing(value => !value); setAnimationPlaying(false); }} />;
+      onTogglePreview={() => { setAnimationPreviewing(value => !value); setAnimationPlaying(false); }}
+      routeEditing={routeEditing} onRouteEditing={setRouteEditing} routeSelectedId={routeSelectedId} onRouteSelect={setRouteSelectedId} />;
     return <EditorPanel settings={settings} set={setSettings} />;
   };
   const tabBar = (cls: string) => <div className={cls} role="tablist" aria-label="Editor panels">
@@ -469,10 +505,10 @@ function App() {
   </>;
 
   const toolsContent = <div>
-    <div className="panel-heading">Tools <span>01—04</span></div>
+    <div className="panel-heading">Tools <span>01—05</span></div>
     <div className="section-label">DRAW</div>
     <div className="tool-list">
-      {([['Select', MousePointer2], ['Pen', PenTool], ['Line', Slash], ['Hand', Hand]] as const).map(([name, Icon]) => <button key={name} className={`tool-button ${tool === name ? 'active' : ''}`} onClick={() => { setTool(name); setSheet(null); }} data-testid={`tool-${name.toLowerCase()}`}><Icon /><span className="tool-label">{name}</span></button>)}
+      {([['Select', MousePointer2], ['Pen', PenTool], ['Line', Slash], ['Draw', Brush], ['Hand', Hand]] as const).map(([name, Icon]) => <button key={name} className={`tool-button ${tool === name ? 'active' : ''}`} onClick={() => { setTool(name); setSheet(null); }} data-testid={`tool-${name.toLowerCase()}`}><Icon /><span className="tool-label">{name}</span></button>)}
     </div>
     <div className="section-label">GENERATE</div>
     <div className="tool-list">
@@ -492,7 +528,7 @@ function App() {
     <p className="hint" style={{ margin: '16px 8px' }}>Add and edit shapes across pages. Geometry stays editable as you work.</p>
   </div>;
 
-  const hint = tool === 'Hand' ? 'DRAG TO PAN' : tool === 'Pen' ? 'TAP = NODE · DRAG = CURVE' : tool === 'Line' ? 'DRAG TO DRAW A LINE' : isNarrow ? 'PINCH ZOOM · TWO FINGERS PAN' : 'CTRL+WHEEL ZOOM · SPACE+DRAG PAN';
+  const hint = tool === 'Hand' ? 'DRAG TO PAN' : tool === 'Pen' ? 'TAP = NODE · DRAG = CURVE' : tool === 'Line' ? 'DRAG TO DRAW A LINE' : tool === 'Draw' ? 'DRAW FREELY · HOLD STILL TO SNAP' : isNarrow ? 'PINCH ZOOM · TWO FINGERS PAN' : 'CTRL+WHEEL ZOOM · SPACE+DRAG PAN';
 
   return <main className="app-shell">
     <header className="topbar">
@@ -535,7 +571,8 @@ function App() {
         } as CSSProperties}>
           <Stage ref={stageRef} shape={animationPreviewShape} others={page.shapes.filter(s => s.id !== shape.id)} shapeOrder={page.shapes.map(s => s.id!)} tool={tool} selection={selection} settings={settings} showGrid={grid} polygonPoints={stagePolygonPoints ?? polygonPoints} strokeDraw={isAnimationPreview ? animatedStrokeDraw(animation, animationPlayhead) : null} multiSelect={multiSelect} onMultiSelect={setMultiSelect} pageBackground={page.background}
             onSelect={setSelection} onPreview={documentState.preview} onGestureEnd={finishGesture} onCommit={commit}
-            onPickShape={pickShape} onAddShape={(next, sel) => { documentState.apply(d => addShape(d, next)); if (sel) setSelection(sel); }} onAnnounce={announce} />
+            onPickShape={pickShape} onAddShape={(next, sel) => { documentState.apply(d => addShape(d, next, !next.ink)); if (sel) setSelection(sel); }} onAnnounce={announce}
+            route={stageRoute} onRouteSelect={setRouteSelectedId} onRouteAdd={routeAdd} onRouteMove={routeMove} textMarkers={shape.text ? textMarkers : null} />
           {isAnimationPreview && <div className="animation-preview-shield" role="status" aria-label="Animation preview is active" data-testid="animation-preview-shield">
             <span>{animationPlaying ? 'Playing animation' : 'Animation preview · editing paused'}</span>
           </div>}
@@ -553,7 +590,7 @@ function App() {
       <div className="dock-body">{renderTab(tab)}</div>
     </section>}
     <nav className="mobile-tools" aria-label="Editing controls">
-      {([['Select', MousePointer2], ['Pen', PenTool], ['Line', Slash], ['Hand', Hand]] as const).map(([name, Icon]) => <button key={name} className={`mt-btn ${tool === name ? 'active' : ''}`} onClick={() => setTool(name)} aria-pressed={tool === name} data-testid={`mobile-tool-${name.toLowerCase()}`}><Icon /><span>{name}</span></button>)}
+      {([['Select', MousePointer2], ['Pen', PenTool], ['Line', Slash], ['Draw', Brush], ['Hand', Hand]] as const).map(([name, Icon]) => <button key={name} className={`mt-btn ${tool === name ? 'active' : ''}`} onClick={() => setTool(name)} aria-pressed={tool === name} data-testid={`mobile-tool-${name.toLowerCase()}`}><Icon /><span>{name}</span></button>)}
       <i className="mt-sep" />
       <button className="mt-btn" onClick={undo} disabled={!canUndo} data-testid="button-mobile-undo"><Undo2 /><span>Undo</span></button>
       <button className="mt-btn" onClick={redo} disabled={!canRedo} data-testid="button-mobile-redo"><Redo2 /><span>Redo</span></button>

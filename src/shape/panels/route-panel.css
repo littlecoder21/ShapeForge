@@ -1,0 +1,19 @@
+/* Draw order · numbered points */
+.rt-enable { width: 100%; justify-content: center; }
+.rt-panel { display: grid; gap: 10px; }
+.rt-on { margin-left: auto; }
+.rt-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.rt-row { display: grid; grid-template-columns: 30px minmax(58px, 1fr) minmax(68px, 1fr) auto; grid-template-areas: "badge pos speed lift" "badge time tools tools"; align-items: center; gap: 6px 8px; padding: 8px; border: 1px solid #303841; border-radius: 8px; background: #191d22; }
+.rt-row.sel { border-color: #69dfb5; background: #1a2622; }
+.rt-badge { grid-area: badge; display: grid; place-items: center; width: 28px; height: 28px; border: 2px solid #0b1511; border-radius: 50%; background: #3ecf9d; color: #06130d; font: 700 12px var(--app-font-mono, ui-monospace, monospace); }
+.rt-badge.end { border-radius: 6px; background: #e9c75b; }
+.rt-badge.lift { background: #8fa3ff; }
+.rt-field { display: grid; gap: 3px; color: #89939d; font-size: 10px; min-width: 0; }
+.rt-pos { grid-area: pos; }
+.rt-speed { grid-area: speed; }
+.rt-field input, .rt-field select { width: 100%; min-width: 0; height: 32px; border: 1px solid #343b44; border-radius: 5px; background: #171a1f; color: #e5e9ed; padding: 0 6px; font: 11px var(--app-font-mono, ui-monospace, monospace); }
+.rt-lift { grid-area: lift; margin: 0; }
+.rt-time { grid-area: time; color: #7d8791; font: 10px var(--app-font-mono, ui-monospace, monospace); }
+.rt-tools { grid-area: tools; display: flex; justify-content: flex-end; gap: 2px; }
+.rt-tools .icon-btn { width: 34px; height: 34px; }
+.rt-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }

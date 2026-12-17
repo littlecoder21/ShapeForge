@@ -1,19 +1,16 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Font } from 'opentype.js';
-import { ArrowDown, ArrowUp, Clipboard, Copy, Download, Eye, EyeOff, Link2, Lock, Pause, Play, Plus, RefreshCw, RotateCcw, Scissors, Trash2, Unlock } from 'lucide-react';
+import { ArrowDown, ArrowUp, Brush, Clipboard, Copy, Download, Eye, EyeOff, Link2, Lock, Pause, Play, Plus, RotateCcw, Scissors, Trash2, Unlock } from 'lucide-react';
 import { Section, Seg, Switch, ValueControl } from '../../shared/controls';
-import { H, W } from '../../lib/shape/constants';
 import { useMedia } from '../../shared/useMedia';
 import type { BrushSettings, CustomGlyph, DrawMode, HandwritingOptions, OutlineOptions, ShapeModel, TextGlyphShape, TextShapeData, TextStrokePath, TimelineSettings } from '../../lib/shape/geometry';
 import { createVectorGlyphs } from './textSvgGeometry';
 import { buildDrawingMarkup, resolveStrokeD, svgDocument, htmlPlayer } from '../text/drawingMarkup';
 import { EASINGS } from '../text/easing';
 import { pickBundledFont, hasBundledItalic } from '../text/fontFiles';
-import { BRUSHES, DrawSession, brushPreset, normalizeBrush, readPressure, type FreehandResult } from '../text/freehand';
+import { normalizeBrush } from '../text/freehand';
 import { HANDWRITING_STYLES, layoutCells, normalizeHandwriting, recordGlyph } from '../text/handwriting';
 import { DEFAULT_OUTLINE, normalizeOutline } from '../text/outlineStrokes';
-import { pathLength, tryParsePath } from '../text/pathMath';
 import { bakeStroke, buildStrokes, duplicateStroke, freezeStrokes, joinStrokes, splitStroke, validatePath, type StrokeSource } from '../text/strokeBuilder';
 import { markersMarkup } from '../text/strokeMarkers';
 import { buildSchedule, DEFAULT_TIMELINE, normalizeTimeline } from '../text/strokeTimeline';
@@ -67,6 +64,9 @@ function initialDrawing(data?: TextShapeData) {
   };
 }
 
+/** Two text objects with identical content (cheap identity check first). */
+const sameText = (a: TextShapeData, b: TextShapeData) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}${Math.floor(Math.random() * 1e3).toString(36)}`;
 
 function saveFile(name: string, content: string, type: string) {
@@ -78,12 +78,18 @@ function saveFile(name: string, content: string, type: string) {
   URL.revokeObjectURL(url);
 }
 
-export default function TextSvgPanel({ announce, selectedShape, onAddText, onUpdateText, onAddGlyphShapes }: {
+export default function TextSvgPanel({ announce, selectedShape, onAddText, onLiveText, onLiveEnd, onAddGlyphShapes, onStartDraw, onMarkers }: {
   announce: (message: string) => void;
   selectedShape: ShapeModel;
   onAddText: (text: TextShapeData) => void;
-  onUpdateText: (text: TextShapeData) => void;
+  /** every change while text is on the artboard: updates it live (many calls, one undo step once `onLiveEnd` fires) */
+  onLiveText: (text: TextShapeData) => void;
+  onLiveEnd: () => void;
   onAddGlyphShapes: (text: TextShapeData) => void;
+  /** hands drawing over to the artboard's Draw tool (drawings stay on the page) */
+  onStartDraw: () => void;
+  /** stroke-order numbers (start circle · end square) drawn on the artboard text, or null */
+  onMarkers: (markup: string | null) => void;
 }) {
   const saved = selectedShape.text;
   const start = initialDrawing(saved);
@@ -97,7 +103,7 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onUpd
   const [drawWidth, setDrawWidth] = useState(saved?.strokeWidth ?? 3);
   const [draw, setDraw] = useState(saved?.draw ?? false);
   const [animationPlaying, setAnimationPlaying] = useState(saved?.animationPlaying ?? true);
-  const [mobilePanel, setMobilePanel] = useState<'text' | 'preview' | 'animation'>('text');
+  const [mobilePanel, setMobilePanel] = useState<'text' | 'animation' | 'export'>('text');
   const isMobile = useMedia('(max-width: 640px)');
   const [duration, setDuration] = useState(saved?.duration ?? 3);
   const [letterSpacing, setLetterSpacing] = useState(saved?.letterSpacing ?? 0);
@@ -122,16 +128,22 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onUpd
   const [splitAt, setSplitAt] = useState(50);
   const [pathDrafts, setPathDrafts] = useState<Record<string, string>>({});
   const [pathError, setPathError] = useState('');
-  const [drawing, setDrawing] = useState(false);
-  const [drawingPreview, setDrawingPreview] = useState('');
-  const session = useRef<DrawSession | null>(null);
-  const previewFrame = useRef(0);
+  const textOnBoard = selectedShape.text;
+  const lastText = useRef<TextShapeData | undefined>(textOnBoard);
+  const armedUntil = useRef(0);
+  const pushFrame = useRef(0);
+  const idleTimer = useRef(0);
+  const [adoptVersion, setAdoptVersion] = useState(0);
+  const liveRef = useRef({ onLiveText, onLiveEnd, onMarkers });
+  liveRef.current = { onLiveText, onLiveEnd, onMarkers };
+  /** a user edit inside this panel: from now (a moment) on, changes are pushed to the artboard */
+  const arm = () => { armedUntil.current = performance.now() + 2500; };
   const [loadedFont, setLoadedFont] = useState<Font | null>(null);
   const [bundledFamily, setBundledFamily] = useState<string | null>(null);
   const selectedId = selectedShape.id;
 
-  useEffect(() => {
-    const data = selectedShape.text;
+  /** load every control from a text object (selecting a shape, or undo / redo changing it from outside) */
+  const adopt = (data: TextShapeData | undefined) => {
     const next = initialDrawing(data);
     setText(data?.value ?? 'ShapeForge');
     setFont(data?.font ?? 'cursive');
@@ -157,15 +169,26 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onUpd
     setLoadedFont(null);
     setBundledFamily(null);
     setSelectedGlyph(0);
-    session.current?.cancel();
-    setDrawing(false);
-    setDrawingPreview('');
+    setAdoptVersion(version => version + 1);
+  };
+  useEffect(() => {
+    lastText.current = selectedShape.text;
+    adopt(selectedShape.text);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId]);
+  // undo / redo (or anything else) replaced the text on the artboard: follow it
+  useEffect(() => {
+    const onBoard = selectedShape.text;
+    if (!onBoard || onBoard === lastText.current) return;
+    lastText.current = onBoard;
+    adopt(onBoard);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedShape.text]);
 
   useEffect(() => () => {
-    if (previewFrame.current) cancelAnimationFrame(previewFrame.current);
-    session.current?.cancel();
+    cancelAnimationFrame(pushFrame.current);
+    if (idleTimer.current) { window.clearTimeout(idleTimer.current); liveRef.current.onLiveEnd(); }
+    liveRef.current.onMarkers(null);
   }, []);
 
   const advances = useMemo(() => {
@@ -183,10 +206,15 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onUpd
     next[selectedGlyph] = { ...next[selectedGlyph], ...patch };
     return next;
   });
+  const savedRef = useRef(textOnBoard);
+  savedRef.current = textOnBoard;
   const vectorGlyphs = useMemo(() => {
     if (loadedFont) return createVectorGlyphs(loadedFont, text, fontSize, letterSpacing, lineSpacing, glyphShapes);
-    return saved?.value === text && saved.font === font ? saved.vectorGlyphs ?? [] : [];
-  }, [loadedFont, text, fontSize, letterSpacing, lineSpacing, glyphShapes, saved, font]);
+    const stored = savedRef.current;
+    return stored?.value === text && stored.font === font ? stored.vectorGlyphs ?? [] : [];
+    // `savedRef` keeps the panel's own live pushes from retriggering this; adoptVersion covers outside changes (undo / redo)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedFont, text, fontSize, letterSpacing, lineSpacing, glyphShapes, font, adoptVersion]);
 
   const source = useMemo<StrokeSource>(() => ({
     mode: drawMode, text, fontSize, lineSpacing, advances, glyphShapes, vectorGlyphs, outline, handwriting, customGlyphs, totalSeconds: duration,
@@ -210,6 +238,31 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onUpd
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${data.width}" height="${data.height}" viewBox="0 0 ${data.width} ${data.height}">${data.content}</svg>`;
   const previewSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${data.width}" height="${data.height}" viewBox="0 0 ${data.width} ${data.height}">${previewContent}</svg>`;
 
+  /* ───────────── live sync: every edit lands on the artboard (one undo step per burst of edits) ───────────── */
+  useEffect(() => {
+    if (!textOnBoard || performance.now() > armedUntil.current || sameText(textOnBoard, data)) return;
+    cancelAnimationFrame(pushFrame.current);
+    pushFrame.current = requestAnimationFrame(() => {
+      lastText.current = data;
+      liveRef.current.onLiveText(data);
+      window.clearTimeout(idleTimer.current);
+      idleTimer.current = window.setTimeout(() => { idleTimer.current = 0; liveRef.current.onLiveEnd(); }, 700);
+    });
+    return () => cancelAnimationFrame(pushFrame.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+  const frameScale = useMemo(() => {
+    if (textOnBoard && selectedShape.points.length >= 4 && textOnBoard.width) {
+      const [origin, topRight] = selectedShape.points;
+      return Math.hypot(topRight.x - origin.x, topRight.y - origin.y) / textOnBoard.width || 1;
+    }
+    return Math.min(1, 880 / data.width, 480 / data.height) || 1;
+  }, [textOnBoard, selectedShape.points, data.width, data.height]);
+  // stroke-order numbers (1, 2, 3 … start circle, end square) shown on the artboard text itself
+  useEffect(() => {
+    liveRef.current.onMarkers(textOnBoard && draw && showMarkers && strokes.length ? markersMarkup(strokes, selectedStroke, 1.5 / frameScale) : null);
+  }, [textOnBoard, draw, showMarkers, strokes, selectedStroke, frameScale]);
+
   /* ───────────── fonts ───────────── */
   const loadBundledFont = async (family: string, options: { italic: boolean; keepWork?: boolean; silent?: boolean }) => {
     const pick = pickBundledFont(BUILT_IN_FONTS, family, options.italic);
@@ -222,6 +275,7 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onUpd
     try {
       const opentype = await import('opentype.js');
       const parsed = opentype.parse(await (await fetch(asset)).arrayBuffer());
+      arm();
       setLoadedFont(parsed);
       setFont(family);
       setBundledFamily(family);
@@ -249,6 +303,7 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onUpd
     try {
       const opentype = await import('opentype.js');
       const parsed = opentype.parse(await file.arrayBuffer());
+      arm();
       setLoadedFont(parsed);
       setBundledFamily(null);
       setFont(parsed.getEnglishName('family') || file.name.replace(/\.[^.]+$/, ''));
@@ -380,114 +435,11 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onUpd
   };
 
   /* ───────────── artboard and exports ───────────── */
-  const dataWith = (patch: { customStrokes?: TextStrokePath[]; draw?: boolean; animationPlaying?: boolean }) => {
-    const nextCustom = patch.customStrokes ?? customStrokes;
-    const nextStrokes = buildStrokes({ ...source, customStrokes: nextCustom }).strokes;
-    return buildTextData({ ...input, customStrokes: nextCustom, strokes: nextStrokes, draw: patch.draw ?? draw, animationPlaying: patch.animationPlaying ?? animationPlaying });
-  };
   const editGlyphShapes = () => {
     if (!data.vectorGlyphs?.length) return;
     onAddGlyphShapes(data);
     announce(`Added ${data.vectorGlyphs.length} editable character shapes to the artboard`);
   };
-  const textFrame = useMemo(() => {
-    if (selectedShape.text && selectedShape.points.length >= 4) {
-      const [origin, topRight, , bottomLeft] = selectedShape.points;
-      const a = (topRight.x - origin.x) / selectedShape.text.width;
-      const b = (topRight.y - origin.y) / selectedShape.text.width;
-      const c = (bottomLeft.x - origin.x) / selectedShape.text.height;
-      const d = (bottomLeft.y - origin.y) / selectedShape.text.height;
-      return { a, b, c, d, x: origin.x, y: origin.y, det: a * d - b * c };
-    }
-    const scale = Math.min(1, 880 / data.width, 480 / data.height);
-    return { a: scale, b: 0, c: 0, d: scale, x: (W - data.width * scale) / 2, y: (H - data.height * scale) / 2, det: scale * scale };
-  }, [selectedShape.text, selectedShape.points, data.width, data.height]);
-  const toArtboard = (surface: SVGRectElement, clientX: number, clientY: number) => {
-    const matrix = surface.getScreenCTM();
-    const svgElement = surface.ownerSVGElement;
-    if (!matrix || !svgElement || Math.abs(textFrame.det) < 1e-8) return null;
-    const screenPoint = svgElement.createSVGPoint();
-    screenPoint.x = clientX;
-    screenPoint.y = clientY;
-    const pagePoint = screenPoint.matrixTransform(matrix.inverse());
-    if (pagePoint.x < 0 || pagePoint.x > W || pagePoint.y < 0 || pagePoint.y > H) return null;
-    const x = pagePoint.x - textFrame.x;
-    const y = pagePoint.y - textFrame.y;
-    return { x: (textFrame.d * x - textFrame.c * y) / textFrame.det, y: (textFrame.a * y - textFrame.b * x) / textFrame.det };
-  };
-
-  /* ───────────── freehand drawing: rAF-coalesced preview, cancel never commits ───────────── */
-  const schedulePreview = () => {
-    if (previewFrame.current) return;
-    previewFrame.current = requestAnimationFrame(() => {
-      previewFrame.current = 0;
-      setDrawingPreview(session.current?.preview() ?? '');
-    });
-  };
-  const clearLiveStroke = () => {
-    if (previewFrame.current) { cancelAnimationFrame(previewFrame.current); previewFrame.current = 0; }
-    setDrawingPreview('');
-  };
-  const drawDown = (event: ReactPointerEvent<SVGRectElement>) => {
-    event.stopPropagation();
-    if (!drawing || session.current?.active) return;
-    const point = toArtboard(event.currentTarget, event.clientX, event.clientY);
-    if (!point) return;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    session.current = new DrawSession(brush);
-    session.current.start(event.pointerId, point.x, point.y, readPressure(event));
-    schedulePreview();
-  };
-  const drawMove = (event: ReactPointerEvent<SVGRectElement>) => {
-    event.stopPropagation();
-    const active = session.current;
-    if (!active?.owns(event.pointerId)) return;
-    const native = event.nativeEvent;
-    const batch = typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : [];
-    for (const sample of batch.length ? batch : [native]) {
-      const point = toArtboard(event.currentTarget, sample.clientX, sample.clientY);
-      if (point) active.move(event.pointerId, point.x, point.y, readPressure(sample));
-    }
-    schedulePreview();
-  };
-  const commitDrawn = (result: FreehandResult, used: BrushSettings) => {
-    const length = pathLength(tryParsePath(result.d) ?? []);
-    const item: TextStrokePath = {
-      id: newId('hand'), name: `Hand-drawn stroke ${customStrokes.length + 1}`, d: result.d, fillD: result.fillD, reverse: false, startPercent: 0,
-      duration: Math.max(0.15, Math.min(2.5, Number((length / 300).toFixed(2)))), pauseAfter: 0, overlapNext: 0, closed: false, kind: 'custom',
-      width: used.width, opacity: used.opacity < 1 ? used.opacity : undefined, cap: used.cap, join: used.join, brush: used.id,
-    };
-    const nextCustom = [...customStrokes, item];
-    setCustomStrokes(nextCustom);
-    setDraw(true);
-    setSelectedStroke(item.id);
-    if (selectedShape.text) onUpdateText(dataWith({ customStrokes: nextCustom, draw: true }));
-  };
-  const drawUp = (event: ReactPointerEvent<SVGRectElement>) => {
-    event.stopPropagation();
-    const active = session.current;
-    if (!active?.owns(event.pointerId)) return;
-    const point = toArtboard(event.currentTarget, event.clientX, event.clientY);
-    const result = active.end(event.pointerId, point?.x, point?.y, readPressure(event.nativeEvent));
-    session.current = null;
-    clearLiveStroke();
-    if (result) commitDrawn(result, active.brush);
-  };
-  // pointercancel (palm rejection, scrolling, system gesture) and lost capture discard the stroke
-  const drawCancel = (event: ReactPointerEvent<SVGRectElement>) => {
-    event.stopPropagation();
-    if (session.current?.cancel(event.pointerId)) { session.current = null; clearLiveStroke(); announce('Stroke cancelled'); }
-  };
-  useEffect(() => {
-    if (!drawing) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && session.current?.cancel()) { session.current = null; clearLiveStroke(); }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [drawing]);
-
   const copySvg = async () => {
     try {
       await navigator.clipboard.writeText(svg);
@@ -514,39 +466,30 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onUpd
     announce('Editable ShapeForge JSON downloaded');
   };
   const applyToArtboard = () => {
-    if (selectedShape.text) {
-      onUpdateText(data);
-      announce('Updated selected text on the artboard');
-    } else {
-      onAddText(data);
-      announce('Text added to the artboard — drag, scale, and rotate it there');
-    }
+    onAddText(data);
+    announce('Text added to the artboard — it now updates live as you edit');
   };
   const toggleAnimation = () => {
     const nextPlaying = !animationPlaying;
     setAnimationPlaying(nextPlaying);
     setPreviewTime(null);
     if (nextPlaying) setReplayKey(key => key + 1);
-    if (selectedShape.text) onUpdateText(dataWith({ animationPlaying: nextPlaying }));
   };
   const replay = () => {
     setPreviewTime(null);
     setAnimationPlaying(true);
     setReplayKey(key => key + 1);
-    if (selectedShape.text) onUpdateText(dataWith({ animationPlaying: true }));
   };
-  const updateBrush = (patch: Partial<BrushSettings>) => setBrush(current => normalizeBrush({ ...current, ...patch, id: 'custom' }));
   const updateTimeline = (patch: Partial<TimelineSettings>) => setTimeline(current => normalizeTimeline({ ...current, ...patch }));
 
   const preview = <div className="text-svg-preview" data-testid="text-svg-preview">
     <div key={replayKey} dangerouslySetInnerHTML={{ __html: previewSvg }} />
   </div>;
-  const drawHost = document.querySelector<SVGGElement>('.stage-svg > g');
-  const showArtboardPreview = !isMobile || mobilePanel === 'preview';
   const fillEditable = !draw || (drawMode === 'custom' && underlay);
   const selected = selectedStroke ? strokeById(selectedStroke) : undefined;
   const selectedIndex = selected ? strokes.findIndex(item => item.id === selected.id) : -1;
   const customCharStrokes = customStrokes.length;
+  const startArtboardDraw = () => { announce('Draw anywhere on the artboard — drawings stay on the page next to your text'); onStartDraw(); };
 
   const renderStroke = (path: TextStrokePath, index: number) => {
     const open = selectedStroke === path.id;
@@ -599,18 +542,27 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onUpd
     </div>;
   };
 
-  return <div className="text-svg-panel" data-testid="text-svg-panel" data-mobile-panel={mobilePanel}>
+  return <div className="text-svg-panel" data-testid="text-svg-panel" data-mobile-panel={mobilePanel} onChangeCapture={arm} onInputCapture={arm} onClickCapture={arm} onKeyDownCapture={arm}>
     <h2 className="properties-title">Text to SVG</h2>
-    <p className="hint" style={{ marginTop: -8 }}>Keep live typography, or import a font to create real editable glyph outlines. Draw outlines or true handwriting strokes, add your own strokes, tune timing, and convert glyphs into ordinary ShapeForge paths for node editing.</p>
+    <p className="hint" style={{ marginTop: -8 }}>Everything you change here appears on the artboard instantly. Keep live typography, or import a font to create real editable glyph outlines, animate outlines or handwriting strokes, and convert glyphs into ordinary ShapeForge paths.</p>
     <nav className="text-svg-mobile-tabs" role="tablist" aria-label="Text SVG sections">
       {([
         ['text', 'Text'],
-        ['preview', 'Preview'],
-        ['animation', 'Animation'],
+        ['animation', 'Draw & animate'],
+        ['export', 'Export'],
       ] as const).map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={mobilePanel === id} className={mobilePanel === id ? 'active' : ''} onClick={() => setMobilePanel(id)}>{label}</button>)}
     </nav>
     <div className="text-svg-mobile-group" data-mobile-group="text">
-    <Section title="Typography" open={!isMobile}>
+    <Section title={textOnBoard ? 'Live on artboard' : 'Preview'}>
+      {(!isMobile || !textOnBoard) && preview}
+      {textOnBoard && <p className="hint tsv-live" data-testid="text-svg-live"><i aria-hidden="true" />Live — text, spacing, colours and characters update on the artboard as you edit.</p>}
+      {draw && strokes.length > 0 && <Switch label="Show stroke order markers on the artboard" checked={showMarkers} onChange={setShowMarkers} testId="text-svg-markers" />}
+      {!textOnBoard && <button type="button" className="btn primary wide" onClick={applyToArtboard} data-testid="text-svg-add-to-artboard"><Plus />Add text to artboard</button>}
+      <button type="button" className="btn wide" onClick={startArtboardDraw} data-testid="text-svg-draw-here"><Brush />Draw on the artboard</button>
+      <button type="button" className="btn wide" disabled={!data.vectorGlyphs?.length} onClick={editGlyphShapes} data-testid="text-svg-edit-glyphs">Convert characters to editable artboard paths</button>
+      {(data.vectorGlyphs?.length ?? 0) > 0 && <p className="hint">Each converted character becomes a separate editable path object. Select it on the artboard to move nodes or handles.</p>}
+    </Section>
+    <Section title="Typography" open>
       <label className="field-label" htmlFor="text-svg-content">Text</label>
       <textarea id="text-svg-content" className="boundary-input" value={text} onChange={event => setText(event.target.value)} maxLength={300} rows={4} data-testid="text-svg-content" />
       <label className="field-label" htmlFor="text-svg-font">Font family</label>
@@ -655,15 +607,8 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onUpd
       </>}
     </Section>
     </div>
-    <div className="text-svg-mobile-group" data-mobile-group="preview">
-    <Section title="Preview" open={!isMobile}>
-      {preview}
-      {draw && strokes.length > 0 && <Switch label="Show stroke order markers" checked={showMarkers} onChange={setShowMarkers} testId="text-svg-markers" />}
-      <button type="button" className="btn primary wide" onClick={applyToArtboard} data-testid="text-svg-add-to-artboard">{selectedShape.text ? <RefreshCw /> : <Plus />}{selectedShape.text ? 'Update text on artboard' : 'Add text to artboard'}</button>
-      <button type="button" className="btn wide" disabled={!data.vectorGlyphs?.length} onClick={editGlyphShapes} data-testid="text-svg-edit-glyphs">Convert characters to editable artboard paths</button>
-      {(data.vectorGlyphs?.length ?? 0) > 0 && <p className="hint">Each converted character becomes a separate editable path object. Select it on the artboard to move nodes or handles.</p>}
-    </Section>
-    <Section title="Export" open={!isMobile}>
+    <div className="text-svg-mobile-group" data-mobile-group="export">
+    <Section title="Export">
       <div className="field-row">
         <button type="button" className="btn" onClick={copySvg} data-testid="text-svg-copy"><Clipboard />Copy SVG</button>
         <button type="button" className="btn primary" onClick={downloadSvg} data-testid="text-svg-download"><Download />Download SVG</button>
@@ -677,8 +622,8 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onUpd
     </Section>
     </div>
     <div className="text-svg-mobile-group" data-mobile-group="animation">
-    <Section title="Drawing" open={!isMobile}>
-      <Switch label="Animate real SVG strokes" checked={draw} onChange={enabled => { setDraw(enabled); if (!enabled) { setAnimationPlaying(false); setDrawing(false); } else setAnimationPlaying(true); }} testId="text-svg-draw" />
+    <Section title="Draw & animate" open>
+      <Switch label="Animate real SVG strokes" checked={draw} onChange={enabled => { setDraw(enabled); if (!enabled) setAnimationPlaying(false); else setAnimationPlaying(true); }} testId="text-svg-draw" />
       {draw && <>
         <Seg<DrawMode> value={drawMode} label="Draw mode" testId="text-svg-mode" onChange={setDrawMode} options={[
           { id: 'outline', label: 'Outline' }, { id: 'handwriting', label: 'Handwriting' }, { id: 'custom', label: 'Custom' },
@@ -707,34 +652,14 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onUpd
           </div>}
         </>}
         {drawMode === 'custom' && <>
-          <p className="hint">Draw underlines, flourishes, crossbars or corrections over the text. Your strokes join the stroke list below.</p>
+          <p className="hint">Add your own SVG paths to the stroke list below. Freehand drawings made with the Draw tool are separate page shapes (see Layers).</p>
           <Switch label="Keep filled text under the strokes" checked={underlay} onChange={setUnderlay} testId="text-svg-underlay" />
         </>}
         <div className="field-row">
-          <button type="button" className={`btn ${drawing ? 'primary' : ''}`} onClick={() => { session.current?.cancel(); session.current = null; clearLiveStroke(); setDrawing(value => !value); }} data-testid="text-svg-draw-stroke">{drawing ? 'Done drawing' : 'Draw on artboard'}</button>
+          <button type="button" className="btn primary" onClick={startArtboardDraw} data-testid="text-svg-draw-stroke"><Brush />Draw on artboard</button>
           <button type="button" className="btn" onClick={addDecoration} data-testid="text-svg-add-stroke"><Plus />Add SVG path</button>
         </div>
-        {drawing && <p className="hint">Draw directly on the artboard with mouse, touch or pen. Esc or a cancelled touch discards the stroke in progress.</p>}
-        <label className="field-label" htmlFor="text-svg-brush">Brush</label>
-        <select id="text-svg-brush" className="generate-select" value={brush.id} onChange={event => setBrush(event.target.value === 'custom' ? { ...brush, id: 'custom' } : brushPreset(event.target.value))} data-testid="text-svg-brush">
-          {BRUSHES.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-        </select>
-        <ValueControl label="Brush width" value={brush.width} min={0.5} max={40} step={0.5} unit="px" onChange={width => updateBrush({ width })} testId="text-svg-brush-width" />
-        <ValueControl label="Opacity" value={Math.round(brush.opacity * 100)} min={5} max={100} unit="%" onChange={value => updateBrush({ opacity: value / 100 })} testId="text-svg-brush-opacity" />
-        <ValueControl label="Smoothing" value={Math.round(brush.smoothing * 100)} min={0} max={100} unit="%" onChange={value => updateBrush({ smoothing: value / 100 })} testId="text-svg-brush-smoothing" />
-        <ValueControl label="Stabilisation" value={Math.round(brush.stabilization * 100)} min={0} max={95} unit="%" onChange={value => updateBrush({ stabilization: value / 100 })} testId="text-svg-brush-stabilization" />
-        <ValueControl label="Taper" value={Math.round(brush.taper * 100)} min={0} max={100} unit="%" onChange={value => updateBrush({ taper: value / 100 })} testId="text-svg-brush-taper" />
-        <ValueControl label="Pressure response" value={Math.round(brush.pressure * 100)} min={0} max={100} unit="%" onChange={value => updateBrush({ pressure: value / 100 })} testId="text-svg-brush-pressure" />
-        <ValueControl label="Calligraphy nib" value={Math.round(brush.nib * 100)} min={0} max={100} unit="%" onChange={value => updateBrush({ nib: value / 100 })} testId="text-svg-brush-nib" />
-        {brush.nib > 0 && <ValueControl label="Nib angle" value={brush.nibAngle} min={-90} max={90} unit="°" onChange={nibAngle => updateBrush({ nibAngle })} testId="text-svg-brush-nib-angle" />}
-        <div className="field-row">
-          <label className="field-label">Caps
-            <select className="generate-select" value={brush.cap} onChange={event => updateBrush({ cap: event.target.value as BrushSettings['cap'] })}><option value="round">Round</option><option value="butt">Flat</option><option value="square">Square</option></select>
-          </label>
-          <label className="field-label">Joins
-            <select className="generate-select" value={brush.join} onChange={event => updateBrush({ join: event.target.value as BrushSettings['join'] })}><option value="round">Round</option><option value="bevel">Bevel</option><option value="miter">Miter</option></select>
-          </label>
-        </div>
+        <p className="hint">Draw on artboard opens the Draw tool: draw with your finger or pen right next to your text, hold still to snap lines and circles, and everything stays on the page. Brush colour and width are in the Draw tab.</p>
         <label className="field-label" htmlFor="text-svg-draw-color">Stroke color</label>
         <input id="text-svg-draw-color" className="text-svg-color" type="color" value={drawColor} onChange={event => setDrawColor(event.target.value)} data-testid="text-svg-draw-color" />
         <ValueControl label="Stroke width" value={drawWidth} min={1} max={12} step={0.5} unit="px" onChange={setDrawWidth} testId="text-svg-draw-width" />
@@ -772,11 +697,5 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onUpd
       <p className="hint">Total {schedule.total.toFixed(2)}s{timeline.loop ? ` · repeats every ${schedule.cycle.toFixed(2)}s` : ''}. Timing is computed from time, not frames, so it plays the same at any frame rate.</p>
     </Section>}
     </div>
-    {drawing && drawHost && showArtboardPreview && createPortal(<g className="text-svg-artboard-draw-layer" data-testid="text-svg-artboard-draw-layer">
-      <rect className="text-svg-artboard-draw-surface" x={0} y={0} width={W} height={H}
-        onPointerDown={drawDown} onPointerMove={drawMove} onPointerUp={drawUp} onPointerCancel={drawCancel} onLostPointerCapture={drawCancel} />
-      {drawingPreview && <path d={drawingPreview} transform={`matrix(${textFrame.a} ${textFrame.b} ${textFrame.c} ${textFrame.d} ${textFrame.x} ${textFrame.y})`}
-        fill="none" stroke={drawColor} strokeWidth={brush.width} strokeOpacity={brush.opacity} strokeLinecap={brush.cap} strokeLinejoin={brush.join} pointerEvents="none" />}
-    </g>, drawHost)}
   </div>;
 }

@@ -12,7 +12,7 @@ import { screenToCanvas, type V2, type Viewport } from './viewport';
  * Screen-pixel tolerances are converted with the current zoom, never baked into geometry.
  */
 
-export type Tool = 'Select' | 'Pen' | 'Line' | 'Hand';
+export type Tool = 'Select' | 'Pen' | 'Line' | 'Draw' | 'Hand';
 export type Selection =
   | { kind: 'none' }
   | { kind: 'node'; index: number }
@@ -263,6 +263,31 @@ export function pointInShape(shape: ShapeModel, p: V2): boolean {
   let inside = false;
   for (const ring of outlineRings(shape, 10)) if (pointInRing(p, ring)) inside = !inside;
   return inside;
+}
+
+/** True when `p` is within `tolerance` (canvas units) of the shape's outline. */
+export function nearOutline(shape: ShapeModel, p: V2, tolerance: number): boolean {
+  for (const ring of outlineRings(shape, 10)) {
+    const count = shape.closed ? ring.length : ring.length - 1;
+    for (let i = 0; i < count; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length];
+      const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+      const t = l2 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2)) : 0;
+      if (Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t)) <= tolerance) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Pointing at a shape on the artboard. Filled closed shapes are hit anywhere inside; stroke-only ("ink") drawings and open
+ * lines are hit near their line, so a drawn circle or a single stroke can be picked without tapping an invisible interior.
+ */
+export function shapeHit(shape: ShapeModel, p: V2, tolerance: number): boolean {
+  const strokeOnly = !!shape.ink || !shape.closed || shape.fill === 'none';
+  if (shape.text) return pointInShape(shape, p);
+  if (strokeOnly) return nearOutline(shape, p, Math.max(tolerance, (shape.strokeWidth || 0) / 2));
+  return pointInShape(shape, p) || nearOutline(shape, p, tolerance);
 }
 function distToSeg(p: V2, a: V2, b: V2) {
   const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
