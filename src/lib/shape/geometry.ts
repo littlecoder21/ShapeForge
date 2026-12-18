@@ -473,7 +473,7 @@ function textSvgElement(shape: ShapeModel, offsetX = 0, offsetY = 0) {
   const origin = shape.points[0], topRight = shape.points[1], bottomLeft = shape.points[3];
   const a = (topRight.x - origin.x) / text.width, b = (topRight.y - origin.y) / text.width;
   const c = (bottomLeft.x - origin.x) / text.height, d = (bottomLeft.y - origin.y) / text.height;
-  return `<svg x="0" y="0" width="${fmt(text.width)}" height="${fmt(text.height)}" viewBox="0 0 ${fmt(text.width)} ${fmt(text.height)}" preserveAspectRatio="none" transform="matrix(${fmt(a, 5)} ${fmt(b, 5)} ${fmt(c, 5)} ${fmt(d, 5)} ${fmt(origin.x - offsetX)} ${fmt(origin.y - offsetY)})">${textContentOf(text)}</svg>`;
+  return `<svg x="0" y="0" width="${fmt(text.width)}" height="${fmt(text.height)}" viewBox="0 0 ${fmt(text.width)} ${fmt(text.height)}" preserveAspectRatio="none" overflow="visible" transform="matrix(${fmt(a, 5)} ${fmt(b, 5)} ${fmt(c, 5)} ${fmt(d, 5)} ${fmt(origin.x - offsetX)} ${fmt(origin.y - offsetY)})">${textContentOf(text)}</svg>`;
 }
 
 export function exportCode(shape: ShapeModel, format: string, precision = 1, tolerance = 1, unit: Unit = '%', pageSize?: { width: number; height: number; unit: string }, polygonPointCount = 48) {
@@ -483,16 +483,20 @@ export function exportCode(shape: ShapeModel, format: string, precision = 1, tol
   const d = rings.map(r => pathFromPoints(r, shape.closed, smooth, precision)).join(' ');
   const sampled = chainRings(rings.map(r => polygonOutputPoints(r, shape.closed, smooth, polygonPointCount, tolerance)));
   const poly = polygonToCssUnits(sampled, frame, unit, precision, evenodd);
-  const vb = `0 0 ${fmt(frame.w, precision)} ${fmt(frame.h, precision)}`;
   const pageAttrs = pageSize && (shape.frame ?? (shape.box ? 'box' : 'artboard')) === 'artboard'
     ? ` width="${fmt(pageSize.width, precision)}${pageSize.unit}" height="${fmt(pageSize.height, precision)}${pageSize.unit}"`
     : '';
+  // a stroked shape (a drawn line, an outlined shape) keeps its stroke in the SVG, and its viewBox grows by half the stroke so the edge is not clipped
+  const inked = !shape.text && !!shape.stroke && shape.stroke !== 'none' && shape.strokeWidth > 0;
+  const strokeAttrs = inked ? ` stroke="${shape.stroke}" stroke-width="${fmt(shape.strokeWidth, precision)}" stroke-linecap="round" stroke-linejoin="round"` : '';
+  const pad = inked && !pageAttrs ? shape.strokeWidth / 2 : 0;
+  const vb = pad ? `${fmt(-pad, precision)} ${fmt(-pad, precision)} ${fmt(frame.w + pad * 2, precision)} ${fmt(frame.h + pad * 2, precision)}` : `0 0 ${fmt(frame.w, precision)} ${fmt(frame.h, precision)}`;
   const par = shape.wave || pageSize ? ' preserveAspectRatio="none"' : '';
   const rule = evenodd ? ' fill-rule="evenodd" clip-rule="evenodd"' : '';
   const paint = shape.paint && (shape.fill === 'none' ? { ...shape.paint, fill: false, css: false } : shape.paint);
   let svg = shape.text
     ? `<svg${pageAttrs} viewBox="${vb}"${par} xmlns="http://www.w3.org/2000/svg">\n  ${textSvgElement(shape, frame.x, frame.y)}\n</svg>`
-    : `<svg${pageAttrs} viewBox="${vb}"${par} xmlns="http://www.w3.org/2000/svg">\n  <path d="${d}" fill="${shape.fill}"${rule} />\n</svg>`;
+    : `<svg${pageAttrs} viewBox="${vb}"${par} xmlns="http://www.w3.org/2000/svg">\n  <path d="${d}" fill="${shape.fill}"${rule}${strokeAttrs} />\n</svg>`;
   if (shape.text) {
     const textPaint = paintTextSvgParts(shape, frame.x, frame.y);
     if (textPaint) svg = `<svg${pageAttrs} viewBox="${vb}"${par} xmlns="http://www.w3.org/2000/svg">\n  <defs>${textPaint.defs}</defs>\n  ${textSvgElement(shape, frame.x, frame.y)}\n  ${textPaint.body}\n</svg>`;
@@ -500,10 +504,11 @@ export function exportCode(shape: ShapeModel, format: string, precision = 1, tol
   if (!shape.text && paint && (paintShowsFill(paint) || paint.stroke)) {
     const pp = paintSvgParts(paint, d, frame, shape.strokeWidth);
     const outline = paint.stroke ? '' : '';
-    svg = `<svg${pageAttrs} viewBox="${vb}"${par} xmlns="http://www.w3.org/2000/svg">\n  <defs>${pp.defs}</defs>\n  ${paintShowsFill(paint) ? '' : `<path d="${d}" fill="${shape.fill}"${rule} />\n  `}${pp.body}${outline}\n</svg>`;
+    svg = `<svg${pageAttrs} viewBox="${vb}"${par} xmlns="http://www.w3.org/2000/svg">\n  <defs>${pp.defs}</defs>\n  ${paintShowsFill(paint) ? '' : `<path d="${d}" fill="${shape.fill}"${rule}${strokeAttrs} />\n  `}${pp.body}${outline}\n</svg>`;
   }
 
   const ratio = `${fmt(frame.w, 1)} / ${fmt(frame.h, 1)}`;
+  const bgLine = shape.fill === 'none' ? 'background: transparent; /* stroke-only shape: use the SVG export to keep its outline */' : `background: ${shape.fill};`;
   if (format === 'SVG') return svg;
   if (format === 'SVG PATH') return evenodd ? `d="${d}"\nfill-rule="evenodd"` : `d="${d}"`;
   if (format === 'CSS PATH') return `/* path() is px-based and does not scale: size the element ${fmt(frame.w, 0)}×${fmt(frame.h, 0)}px, or use POLYGON for fluid sizing */\nclip-path: path(${evenodd ? 'evenodd, ' : ''}"${d}");`;
@@ -512,8 +517,8 @@ export function exportCode(shape: ShapeModel, format: string, precision = 1, tol
     const pc = paintCss(paint, ratio, poly);
     return format === 'REACT' ? `export function Shape() {\n  return (\n${pc.html.split('\n').map(l => `    ${l.replace('class=', 'className=')}`).join('\n')}\n  );\n}\n\n/* shape.css */\n${pc.css}` : `${pc.html}\n\n<style>\n${pc.css}\n</style>`;
   }
-  if (format === 'REACT') return `export function Shape() {\n  return <div className="shape" />;\n}\n\n/* shape.css */\n.shape {\n  width: 100%;\n  aspect-ratio: ${ratio};\n  ${poly}\n  background: ${shape.fill};\n}`;
-  if (format === 'HTML + CSS') return `<div class="shape"></div>\n\n<style>\n.shape {\n  width: 100%;\n  aspect-ratio: ${ratio};\n  ${poly}\n  background: ${shape.fill};\n}\n</style>`;
+  if (format === 'REACT') return `export function Shape() {\n  return <div className="shape" />;\n}\n\n/* shape.css */\n.shape {\n  width: 100%;\n  aspect-ratio: ${ratio};\n  ${poly}\n  ${bgLine}\n}`;
+  if (format === 'HTML + CSS') return `<div class="shape"></div>\n\n<style>\n.shape {\n  width: 100%;\n  aspect-ratio: ${ratio};\n  ${poly}\n  ${bgLine}\n}\n</style>`;
   if (format === 'JSON') {
     const r = (n: number) => Number(fmt(n, precision));
     const pt = (p: Point) => ({ x: r(p.x), y: r(p.y) });

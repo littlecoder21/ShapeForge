@@ -1,10 +1,10 @@
 import { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
-  ArrowDownToLine, Check, ChevronUp, Code2, Copy, Download, Grid2X2, Hand, Magnet, MousePointer2, Move, PanelBottomClose, PanelBottomOpen, PenTool, Plus, Redo2, ScanLine, Shapes, SlidersHorizontal, Slash, Trash2,
+  ArrowDownToLine, ChevronDown, ChevronUp, Code2, Eye, EyeOff, Grid2X2, Hand, Magnet, MousePointer2, Move, PenTool, Plus, Redo2, ScanLine, Shapes, SlidersHorizontal, Slash, Trash2,
   Palette, Sparkles, Undo2, Waves, X, Crosshair, Type, Brush,
 } from 'lucide-react';
-import { exportCode, exportPageSvg, makeShape, polygonOutputPoints, type Point, type ShapeModel, type TextShapeData, type TextVectorGlyph, type Unit } from './lib/shape/geometry';
-import { animatedFillOpacity, animatedRouteDash, animatedRouteHead, animatedShapeAt, animatedStrokeDraw, combineAnimatedHtml, exportAnimatedHtmlParts, type AnimatedShape, type ShapeAnimation } from './lib/shape/animation';
+import { exportCode, makeShape, pathFromPoints, polygonOutputPoints, type Point, type ShapeModel, type TextShapeData, type TextVectorGlyph, type Unit } from './lib/shape/geometry';
+import { animatedFillOpacity, animatedRouteDash, animatedRouteHead, animatedShapeAt, animatedStrokeDraw, type AnimatedShape, type ShapeAnimation } from './lib/shape/animation';
 import { NONE, nudgeNode, deleteNode, deleteNodes, moveNodesBy, selectAllNodes, selectedIndices, setNodesLocked, toggleInSelection, type Selection, type Tool } from './lib/shape/edit';
 import { DEFAULT_WAVE, buildWaveShape, clampWave, type WaveParams } from './lib/shape/wave';
 import { unifyShapes } from './lib/shape/union';
@@ -24,14 +24,17 @@ import EditorPanel from './shape/panels/EditorPanel';
 import AnimationPanel, { shapeAnimation } from './shape/panels/AnimationPanel';
 import TextSvgPanel from './shape/panels/TextSvgPanel';
 import DrawPanel from './shape/panels/DrawPanel';
-import { addRoutePoint, moveRoutePoint } from './shape/draw/route';
+import { addRoutePoint, moveRoutePoint, removeRoutePoint, shiftRoutePoint, patchRoutePoint } from './shape/draw/route';
+import { decorationStroke, frameScale as textFrameScale, localizePoints, measureAdvances, textFrame, withDecorations } from './shape/text/decorate';
 import { transformContourPoint } from './shape/panels/textSvgGeometry';
+import { DEFAULT_EXPORT_OPTIONS, type ExportOptions } from './shape/export/codeOptions';
 import './index.css';
 
 /** Gradient Studio is a separate workspace: loaded on demand so ShapeForge itself stays light. */
 const GradientStudio = lazy(() => import('./gradient/GradientStudio'));
+/** The Code sheet (format groups, options, preview, zip) loads the first time the output is opened. */
+const CodeSheet = lazy(() => import('./shape/export/CodeSheet'));
 
-const FORMATS = ['SVG', 'PAGE SVG', 'SVG PATH', 'CSS PATH', 'POLYGON', 'REACT', 'HTML + CSS', 'JSON'];
 const LIBRARY = ['Rectangle', 'Rounded rectangle', 'Half circle', 'Ellipse', 'Triangle', 'Diamond', 'Pentagon', 'Hexagon', 'Octagon', 'Star', 'Heart', 'Arrow', 'Cross', 'Trapezoid', 'Parallelogram', 'Circle'];
 type Tab = 'page' | 'node' | 'shape' | 'draw' | 'wave' | 'outer' | 'text-svg' | 'animation' | 'editor';
 const TABS: { id: Tab; label: string }[] = [{ id: 'page', label: 'Page' }, { id: 'node', label: 'Node' }, { id: 'shape', label: 'Shape' }, { id: 'draw', label: 'Draw' }, { id: 'wave', label: 'Wave' }, { id: 'outer', label: 'Import' }, { id: 'text-svg', label: 'Text SVG' }, { id: 'animation', label: 'Animate' }, { id: 'editor', label: 'Editor' }];
@@ -66,16 +69,18 @@ function App() {
   const [dockTall, setDockTall] = useState(false);
   const [sheet, setSheet] = useState<'tools' | 'code' | null>(null);
   const [toast, setToast] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [exportOptions, setExportOptions] = useState<ExportOptions>(DEFAULT_EXPORT_OPTIONS);
   const [pageSettingsOpen, setPageSettingsOpen] = useState(false);
   const [animationPlayhead, setAnimationPlayhead] = useState(0);
   const [animationPlaying, setAnimationPlaying] = useState(false);
   const [animationPreviewing, setAnimationPreviewing] = useState(false);
-  const [outputCollapsed, setOutputCollapsed] = useState(false);
+  const [codeOpen, setCodeOpen] = useState(false);
   const [multiSelect, setMultiSelect] = useState(false);
   const [routeEditing, setRouteEditing] = useState(false);
   const [routeSelectedId, setRouteSelectedId] = useState<string | null>(null);
   const [textMarkers, setTextMarkers] = useState<string | null>(null);
+  const [decorateId, setDecorateId] = useState<string | null>(null);
+  const lastDecoration = useRef<string | null>(null);
   const [studio, setStudio] = useState(() => typeof location !== 'undefined' && location.hash === '#gradient');
 
   const isNarrow = useMedia('(max-width: 900px)');
@@ -161,12 +166,56 @@ function App() {
     liveAnimation({ ...animation, route: moveRoutePoint(animation.route, id, t) });
     if (phase === 'end') documentState.liveEnd();
   }, [animation, liveAnimation, documentState.liveEnd]);
+  const routeAction = useCallback((id: string, action: 'earlier' | 'later' | 'lift' | 'delete') => {
+    if (!animation?.route) return;
+    const route = animation.route, point = route.points.find(item => item.id === id);
+    if (!point) return;
+    if (action === 'earlier') setAnimation({ ...animation, route: shiftRoutePoint(route, id, -1) });
+    else if (action === 'later') setAnimation({ ...animation, route: shiftRoutePoint(route, id, 1) });
+    else if (action === 'lift') setAnimation({ ...animation, route: patchRoutePoint(route, id, { lift: !point.lift }) });
+    else if (route.points.length > 2) { setAnimation({ ...animation, route: removeRoutePoint(route, id) }); setRouteSelectedId(null); }
+  }, [animation, setAnimation]);
   const liveText = useCallback((text: TextShapeData) => documentState.live({ ...shape, text, name: `Text · ${text.value.slice(0, 24) || 'Untitled'}` }, shape), [documentState.live, shape]);
-  /** "Draw on artboard" from Text SVG: switch to the Draw tool and get the panel out of the way */
+  /** "Draw on the artboard": switch to the Draw tool and get the panel out of the way */
   const startDraw = useCallback(() => {
+    setDecorateId(null);
     setTool('Draw'); setSelection(NONE);
     if (isNarrowRef.current) { setDockOpen(false); autoDock.current = false; }
   }, []);
+  /**
+   * "Draw on artboard" from Text SVG: same Draw tool, but the strokes become decorations of the text itself —
+   * they take the next serial numbers after the letters' strokes and animate in the same timeline.
+   */
+  const startDecorate = useCallback(() => {
+    if (!shape.text) { startDraw(); return; }
+    setDecorateId(shape.id);
+    lastDecoration.current = null;
+    setTool('Draw'); setSelection(NONE);
+    if (isNarrowRef.current) { setDockOpen(false); autoDock.current = false; }
+  }, [shape.id, shape.text, startDraw]);
+  /** the Text SVG panel hands over the stroke-order numbers plus how to select / reorder strokes by them */
+  const markerHandlers = useRef<{ select: (id: string) => void; reorder: (id: string, targetId: string) => void } | null>(null);
+  const onTextMarkers = useCallback((markup: string | null, api?: { select: (id: string) => void; reorder: (id: string, targetId: string) => void }) => { markerHandlers.current = api ?? null; setTextMarkers(markup); }, []);
+  const markerApi = useMemo(() => ({ select: (id: string) => markerHandlers.current?.select(id), reorder: (id: string, targetId: string) => markerHandlers.current?.reorder(id, targetId) }), []);
+  const decorating = !!decorateId && decorateId === shape.id && !!shape.text;
+  const decorate = useCallback((model: ShapeModel, replaceLast: boolean) => {
+    const text = shape.text;
+    if (!text) return;
+    const frame = textFrame(shape.points, text);
+    const local = frame ? localizePoints(model.points, frame) : null;
+    if (!frame || !local) { announce('Could not place that drawing on the text'); return; }
+    const d = pathFromPoints(local, model.closed, true, 2);
+    const style = { d, closed: model.closed, color: model.stroke === 'none' ? settings.drawColor : model.stroke, width: model.strokeWidth / textFrameScale(frame) };
+    const advances = measureAdvances(text);
+    const replaceId = replaceLast ? lastDecoration.current ?? undefined : undefined;
+    const stroke = decorationStroke(style, text.strokePaths ?? []);
+    const next = withDecorations(text, [stroke], { advances, replaceId });
+    lastDecoration.current = replaceId ?? stroke.id;
+    documentState.commit({ ...shape, text: next });
+    const number = (next.strokePaths ?? []).findIndex(item => item.id === lastDecoration.current) + 1;
+    announce(`Decoration added as stroke ${number} of the text`);
+  }, [shape, settings.drawColor, documentState.commit, announce]);
+  useEffect(() => { if (tool !== 'Draw' || (decorateId && decorateId !== shape.id)) setDecorateId(null); }, [tool, shape.id, decorateId]);
 
   useEffect(() => {
     if (!animationPlaying || !animation) return;
@@ -416,43 +465,15 @@ function App() {
 
   /* ───── export ───── */
   const deferredShape = useDeferredValue(shape);
-  const deferredPage = useDeferredValue(page);
-  const wantCode = !isPhone || sheet === 'code';
-  const animatedParts = useMemo(() => {
-    const deferredAnimation = shapeAnimation(deferredShape);
-    return format === 'HTML + CSS' && deferredAnimation?.keyframes.length
-      ? exportAnimatedHtmlParts(deferredShape, deferredAnimation, precision)
-      : null;
-  }, [format, deferredShape, precision]);
-  const code = useMemo(() => {
-    if (!wantCode) return '';
-    if (format === 'PAGE SVG') return exportPageSvg(deferredPage.shapes, precision, deferredPage);
-    if (animatedParts) return combineAnimatedHtml(animatedParts);
-    return exportCode(deferredShape, format, precision, tolerance, unit, deferredPage, polygonSamples);
-  }, [wantCode, deferredPage, deferredShape, format, precision, tolerance, unit, polygonSamples, animatedParts]);
   const polygonPoints = useMemo(() => (format === 'POLYGON' && deferredShape.kind === 'path' ? polygonOutputPoints(deferredShape.points, deferredShape.closed, true, polygonSamples, tolerance).map(p => `${p.x},${p.y}`).join(' ') : null), [format, deferredShape, tolerance, polygonSamples]);
-
-  const copyCode = async () => {
-    try { await navigator.clipboard.writeText(code); setCopied(true); announce('Copied to clipboard'); setTimeout(() => setCopied(false), 1500); }
-    catch { announce('Clipboard unavailable in this browser'); }
-  };
-  const copyCodePart = async (part: string, label: string) => {
-    try { await navigator.clipboard.writeText(part); announce(`Copied ${label}`); }
-    catch { announce('Clipboard unavailable in this browser'); }
-  };
-  const download = () => {
-    const ext = format === 'JSON' ? 'json' : format === 'SVG' || format === 'PAGE SVG' ? 'svg' : format === 'REACT' ? 'tsx' : format === 'HTML + CSS' ? 'html' : 'txt';
-    const blob = new Blob([code], { type: ext === 'json' ? 'application/json' : 'text/plain' });
-    const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `shapeforge.${ext}`; link.click(); URL.revokeObjectURL(link.href);
-    announce('Export downloaded');
-  };
+  const patchExportOptions = useCallback((patch: Partial<ExportOptions>) => setExportOptions(current => ({ ...current, ...patch })), []);
   const saveJson = () => {
     const content = exportCode(shape, 'JSON', precision, tolerance, unit);
     const blob = new Blob([content], { type: 'application/json' });
     const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = 'shapeforge-shape.json'; link.click(); URL.revokeObjectURL(link.href);
     announce('Shape saved as JSON');
   };
-  const showCode = () => { if (isPhone) setSheet('code'); else document.getElementById('output-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); };
+  const showCode = () => { if (isPhone) setSheet('code'); else setCodeOpen(true); };
 
   /* ───── panels ───── */
   const panelProps = { shape, settings, setSettings, onCommit: commit, announce };
@@ -470,7 +491,7 @@ function App() {
     if (t === 'wave') return <WavePanel params={waveParams} active={!!shape.wave} fill={shape.fill} setFill={setFill} unit={unit} setUnit={setUnit} onLive={p => applyWave(p, 'live')} onLiveEnd={() => { if (waveAddedPreview.current) waveAddedPreview.current = false; else liveEnd(); }} onApply={p => applyWave(p, 'apply')} />;
     if (t === 'outer') return <BoundaryPanel onAddShapes={addImportedShapes} onExtractOuter={extractOuter} announce={announce} />;
     if (t === 'draw') return <DrawPanel shape={shape} settings={settings} setSettings={setSettings} onCommit={commit} onUseDraw={startDraw} announce={announce} />;
-    if (t === 'text-svg') return <TextSvgPanel announce={announce} selectedShape={shape} onAddText={addTextToArtboard} onLiveText={liveText} onLiveEnd={liveEnd} onAddGlyphShapes={addTextGlyphShapes} onStartDraw={startDraw} onMarkers={setTextMarkers} />;
+    if (t === 'text-svg') return <TextSvgPanel announce={announce} selectedShape={shape} onAddText={addTextToArtboard} onLiveText={liveText} onLiveEnd={liveEnd} onAddGlyphShapes={addTextGlyphShapes} onStartDraw={startDecorate} onMarkers={onTextMarkers} />;
     if (t === 'animation') return <AnimationPanel shape={shape} animation={animation} playhead={animationPlayhead} playing={animationPlaying} previewing={animationPreviewing}
       onChange={setAnimation} onLiveChange={liveAnimation} onLiveEnd={liveEnd} onPlayhead={time => { animationElapsed.current = time; setAnimationPlayhead(time); setAnimationPlaying(false); }} onTogglePlay={toggleAnimationPlay}
       onTogglePreview={() => { setAnimationPreviewing(value => !value); setAnimationPlaying(false); }}
@@ -481,28 +502,25 @@ function App() {
     {TABS.map(x => <button key={x.id} role="tab" aria-selected={tab === x.id} className={`ptab ${tab === x.id ? 'active' : ''}`} onClick={() => setTab(x.id)} data-testid={`tab-panel-${x.id}`}>{x.label}</button>)}
   </div>;
 
-  const outputContent = <>
-    <div className="output-top">
-      <div className="tabs" role="tablist" aria-label="Export format">{FORMATS.map(item => <button key={item} role="tab" aria-selected={format === item} className={`tab ${format === item ? 'active' : ''}`} onClick={() => setFormat(item)} data-testid={`tab-${item.toLowerCase().replaceAll(' ', '-')}`}>{item === 'HTML + CSS' && animatedParts ? 'HTML + CSS + JS' : item}</button>)}</div>
-      <div className="output-actions">
-        <button className="btn" onClick={download} title="Download current export" data-testid="button-download"><Download /> <span className="desktop-action">Download</span></button>
-        <button className="btn primary" onClick={copyCode} aria-label={animatedParts ? 'Copy all HTML, CSS, and JavaScript' : 'Copy code'} title={animatedParts ? 'Copy all HTML, CSS, and JavaScript' : 'Copy code'} data-testid="button-copy">{copied ? <Check /> : <Copy />} {copied ? 'Copied' : animatedParts ? 'Copy all' : 'Copy'}</button>
-        <button type="button" className="icon-btn output-collapse" aria-label={outputCollapsed ? 'Expand output panel' : 'Collapse output panel'} aria-expanded={!outputCollapsed} title={outputCollapsed ? 'Expand output' : 'Collapse output'} onClick={() => setOutputCollapsed(value => !value)} data-testid="button-collapse-output">
-          {outputCollapsed ? <PanelBottomOpen /> : <PanelBottomClose />}
+  const codeSheet = (compact: boolean) => <Suspense fallback={<p className="hint" role="status" style={{ margin: 16 }}>Loading code export…</p>}>
+    <CodeSheet shape={shape} page={page} format={format} onFormat={setFormat} precision={precision} onPrecision={setPrecision} tolerance={tolerance}
+      unit={unit} onUnit={setUnit} polygonSamples={polygonSamples} onPolygonSamples={setPolygonSamples} options={exportOptions} onOptions={patchExportOptions}
+      announce={announce} compact={compact} />
+  </Suspense>;
+
+  /* Layers: every shape on the page, top first (the Gradient studio's left-hand Layers panel). */
+  const layersContent = <div className="sf-layers-block" data-testid="layers-panel">
+    <div className="panel-heading">Layers <span>{String(page.shapes.length).padStart(2, '0')}</span></div>
+    {page.shapes.length ? <ol className="sf-layers" aria-label="Shapes on this page" style={{ maxHeight: 176, overflowY: 'auto' }}>
+      {[...page.shapes].reverse().map(item => <li key={item.id} className={`sf-layer ${item.id === shape.id ? 'active' : ''} ${item.hidden ? 'hidden' : ''}`} data-testid="layer-row">
+        <button type="button" className="sf-layer-pick" onClick={() => pickShape(item.id!)} aria-current={item.id === shape.id ? 'true' : undefined} title={item.name}>
+          <i className="sf-layer-dot" style={{ background: item.fill !== 'none' ? item.fill : item.stroke !== 'none' ? item.stroke : 'transparent' }} aria-hidden="true" />
+          <span>{item.name}</span><small>{item.text ? 'text' : item.ink ? 'ink' : item.kind}</small>
         </button>
-      </div>
-    </div>
-    <div className="output-body">{animatedParts ? <div className="code-sections">
-      {([
-        ['html', 'HTML', animatedParts.html],
-        ['css', 'CSS', animatedParts.css],
-        ['javascript', 'JavaScript', animatedParts.javascript],
-      ] as const).map(([id, label, content]) => <section className="code-section" key={id}>
-        <div className="code-section-head"><strong>{label}</strong><button type="button" className="btn" onClick={() => copyCodePart(content, label)} data-testid={`button-copy-${id}`}>Copy {label}</button></div>
-        <pre className="code" data-testid={`code-section-${id}`}>{content}</pre>
-      </section>)}
-    </div> : <pre className="code" data-testid="code-output">{code}</pre>}</div>
-  </>;
+        <button type="button" className="icon-btn" onClick={() => documentState.apply(d => patchShape(d, item.id!, { hidden: !item.hidden }))} aria-label={item.hidden ? `Show ${item.name}` : `Hide ${item.name}`} aria-pressed={!!item.hidden} title={item.hidden ? 'Show' : 'Hide'}>{item.hidden ? <EyeOff /> : <Eye />}</button>
+      </li>)}
+    </ol> : <p className="sf-layers-empty">No shapes on this page yet.</p>}
+  </div>;
 
   const toolsContent = <div>
     <div className="panel-heading">Tools <span>01—05</span></div>
@@ -528,7 +546,7 @@ function App() {
     <p className="hint" style={{ margin: '16px 8px' }}>Add and edit shapes across pages. Geometry stays editable as you work.</p>
   </div>;
 
-  const hint = tool === 'Hand' ? 'DRAG TO PAN' : tool === 'Pen' ? 'TAP = NODE · DRAG = CURVE' : tool === 'Line' ? 'DRAG TO DRAW A LINE' : tool === 'Draw' ? 'DRAW FREELY · HOLD STILL TO SNAP' : isNarrow ? 'PINCH ZOOM · TWO FINGERS PAN' : 'CTRL+WHEEL ZOOM · SPACE+DRAG PAN';
+  const hint = tool === 'Hand' ? 'DRAG TO PAN' : tool === 'Pen' ? 'TAP = NODE · DRAG = CURVE' : tool === 'Line' ? 'DRAG TO DRAW A LINE' : tool === 'Draw' ? (decorating ? 'DECORATING TEXT · STROKES JOIN ITS NUMBERS' : 'DRAW FREELY · HOLD STILL TO SNAP') : isNarrow ? 'PINCH ZOOM · TWO FINGERS PAN' : 'CTRL+WHEEL ZOOM · SPACE+DRAG PAN';
 
   return <main className="app-shell">
     <header className="topbar">
@@ -548,7 +566,7 @@ function App() {
       </div>
     </header>
     <section className="workspace">
-      {!isPhone && <aside className="left-panel" aria-label="Shape tools">{toolsContent}</aside>}
+      {!isPhone && <aside className="left-panel" aria-label="Shape tools">{layersContent}{toolsContent}</aside>}
       <section className="canvas-column" aria-label="Shape preview">
         <div className="canvas-toolbar">
           <div className="canvas-meta"><span className="live-dot" /><span>ARTBOARD</span><span style={{ color: '#58636e' }}>/</span><span>{page.width} × {page.height} {page.unit}</span></div>
@@ -572,7 +590,7 @@ function App() {
           <Stage ref={stageRef} shape={animationPreviewShape} others={page.shapes.filter(s => s.id !== shape.id)} shapeOrder={page.shapes.map(s => s.id!)} tool={tool} selection={selection} settings={settings} showGrid={grid} polygonPoints={stagePolygonPoints ?? polygonPoints} strokeDraw={isAnimationPreview ? animatedStrokeDraw(animation, animationPlayhead) : null} multiSelect={multiSelect} onMultiSelect={setMultiSelect} pageBackground={page.background}
             onSelect={setSelection} onPreview={documentState.preview} onGestureEnd={finishGesture} onCommit={commit}
             onPickShape={pickShape} onAddShape={(next, sel) => { documentState.apply(d => addShape(d, next, !next.ink)); if (sel) setSelection(sel); }} onAnnounce={announce}
-            route={stageRoute} onRouteSelect={setRouteSelectedId} onRouteAdd={routeAdd} onRouteMove={routeMove} textMarkers={shape.text ? textMarkers : null} />
+            route={stageRoute} onRouteSelect={setRouteSelectedId} onRouteAdd={routeAdd} onRouteMove={routeMove} textMarkers={shape.text ? textMarkers : null} decorating={decorating} onDecorate={decorate} markerApi={markerApi} onRouteAction={routeAction} />
           {isAnimationPreview && <div className="animation-preview-shield" role="status" aria-label="Animation preview is active" data-testid="animation-preview-shield">
             <span>{animationPlaying ? 'Playing animation' : 'Animation preview · editing paused'}</span>
           </div>}
@@ -600,8 +618,15 @@ function App() {
       <button className={`mt-btn ${dockOpen && tab !== 'node' ? 'active' : ''}`} onClick={() => { if (dockOpen && tab !== 'node') { setDockOpen(false); autoDock.current = false; } else { setTab(tab === 'node' ? 'shape' : tab); setDockOpen(true); } }} data-testid="button-open-properties"><SlidersHorizontal /><span>Edit</span></button>
       <button className="mt-btn accent" onClick={() => setSheet(sheet === 'code' ? null : 'code')} data-testid="button-mobile-copy"><Code2 /><span>Code</span></button>
     </nav>
-    {!isPhone && <section className={`output-panel ${outputCollapsed ? 'is-collapsed' : ''}`} id="output-panel" aria-label="Code output">{outputContent}</section>}
-    {sheet && <div className="sheet-backdrop" onClick={() => setSheet(null)} role="presentation"><section className={`mobile-sheet ${sheet === 'code' ? 'code-sheet' : ''}`} role="dialog" aria-modal="true" aria-label={sheet === 'tools' ? 'Shape tools' : 'Code output'} onClick={e => e.stopPropagation()}><div className="sheet-grab" /><button className="icon-btn sheet-close" onClick={() => setSheet(null)} aria-label="Close panel" data-testid="button-close-sheet"><X /></button>{sheet === 'tools' ? toolsContent : <div className="mobile-code-sheet">{outputContent}</div>}</section></div>}
+    {!isPhone && <section className={`sf-bottom ${codeOpen ? 'open' : ''}`} id="output-panel" aria-label="Code output">
+      <div className="sf-bottom-bar">
+        <b>Output</b>
+        <span className="sf-bottom-meta">{codeOpen ? 'Format, options and preview' : 'SVG · React · HTML + CSS · JSON — or every file as a zip'}</span>
+        <div className="sf-outbar"><button type="button" className={`btn big ${codeOpen ? 'on' : ''}`} onClick={() => setCodeOpen(open => !open)} aria-expanded={codeOpen} aria-controls="sf-code-body" data-testid="sf-code"><Code2 />Code{codeOpen ? <ChevronDown /> : <ChevronUp />}</button></div>
+      </div>
+      {codeOpen && <div className="sf-bottom-body" id="sf-code-body">{codeSheet(false)}</div>}
+    </section>}
+    {sheet && <div className="sheet-backdrop" onClick={() => setSheet(null)} role="presentation"><section className={`mobile-sheet ${sheet === 'code' ? 'code-sheet' : ''}`} role="dialog" aria-modal="true" aria-label={sheet === 'tools' ? 'Shape tools' : 'Code output'} onClick={e => e.stopPropagation()}><div className="sheet-grab" /><button className="icon-btn sheet-close" onClick={() => setSheet(null)} aria-label="Close panel" data-testid="button-close-sheet"><X /></button>{sheet === 'tools' ? toolsContent : <div className="mobile-code-sheet">{codeSheet(true)}</div>}</section></div>}
     {toast && <div className="toast-note" role="status" data-testid="status-toast">{toast}</div>}
     {pageSettingsOpen && <PageSettings key={page.id} page={page} onClose={() => setPageSettingsOpen(false)} onSave={settings => documentState.apply(d => patchPage(d, page.id, settings))} />}
     {studio && <Suspense fallback={<div className="gs-loading" role="status">Loading Gradient Studio…</div>}>

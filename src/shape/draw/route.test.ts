@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ROUTE_DASH_JS, addRoutePoint, createRoute, createRouteSampler, normalizeRoute, removeRoutePoint, routeActive, routeDash, routeHead, routeLegs, routeReveal, shiftRoutePoint, spreadRoute, type DrawRoute } from './route';
+import { ROUTE_DASH_JS, addRoutePoint, createRoute, createRouteSampler, defaultRouteCount, moveRoutePointToIndex, normalizeRoute, removeRoutePoint, routeActive, routeDash, routeHead, routeLegs, routeReveal, shiftRoutePoint, spreadRoute, type DrawRoute } from './route';
 
 const pts = (...ts: number[]): DrawRoute => ({ points: ts.map((t, i) => ({ id: `p${i}`, t })) });
 
@@ -91,4 +91,20 @@ test('the sampler measures paths like pathLength=1 and snaps to the nearest poin
   const closed = createRouteSampler('M0 0 L10 0 L10 10 L0 10 Z')!;
   assert.ok(Math.abs(closed.length - 40) < 1e-6);
   assert.equal(createRouteSampler('not a path'), null);
+});
+
+test('renumbering moves a point to its new place in the order and keeps its position on the outline', () => {
+  const route = pts(0, 0.25, 0.5, 1);
+  const moved = moveRoutePointToIndex(route, 'p3', 1);
+  assert.deepEqual(moved.points.map(point => point.id), ['p0', 'p3', 'p1', 'p2']);
+  assert.equal(moved.points[1].t, 1);
+  assert.equal(moveRoutePointToIndex(route, 'p0', 99).points[3].id, 'p0');
+  assert.equal(moveRoutePointToIndex(route, 'p1', 1), route);
+  assert.equal(moveRoutePointToIndex(route, 'missing', 0), route);
+});
+
+test('open strokes start with just their start and end point, closed ones with four', () => {
+  assert.equal(defaultRouteCount(false), 2);
+  assert.equal(defaultRouteCount(true), 4);
+  assert.deepEqual(createRoute(defaultRouteCount(false)).points.map(point => point.t), [0, 1]);
 });

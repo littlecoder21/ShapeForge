@@ -45,6 +45,19 @@ export function shiftRoutePoint(route: DrawRoute, id: string, direction: -1 | 1)
   [points[from], points[to]] = [points[to], points[from]];
   return { ...route, points };
 }
+/** Give a point a new number (1-based position in the order); the points keep their place on the outline. */
+export function moveRoutePointToIndex(route: DrawRoute, id: string, index: number): DrawRoute {
+  const from = route.points.findIndex(point => point.id === id);
+  if (from < 0) return route;
+  const to = Math.max(0, Math.min(route.points.length - 1, Math.round(index)));
+  if (to === from) return route;
+  const points = [...route.points];
+  const [moved] = points.splice(from, 1);
+  points.splice(to, 0, moved);
+  return { ...route, points };
+}
+/** How many numbered points a fresh route starts with: an open stroke needs only its start and end, a closed one gets four. */
+export const defaultRouteCount = (closed: boolean): number => (closed ? 4 : 2);
 /** Spread the points evenly over the path in their current order (keeps the order, resets the spacing). */
 export const spreadRoute = (route: DrawRoute): DrawRoute => {
   const n = route.points.length;

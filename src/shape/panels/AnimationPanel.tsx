@@ -6,7 +6,8 @@ import {
 } from '../../lib/shape/animation';
 import type { ShapeModel } from '../../lib/shape/geometry';
 import { DirectionAwareRange, Section, ValueControl } from '../../shared/controls';
-import { addRoutePoint, createRoute, patchRoutePoint, removeRoutePoint, routeLegs, shiftRoutePoint, sortRouteAlongPath, spreadRoute, type DrawRoute } from '../draw/route';
+import DraftNumber from '../../shared/DraftNumber';
+import { addRoutePoint, createRoute, defaultRouteCount, moveRoutePointToIndex, patchRoutePoint, removeRoutePoint, routeLegs, shiftRoutePoint, sortRouteAlongPath, spreadRoute, type DrawRoute } from '../draw/route';
 import './route-panel.css';
 
 const GROUPS = ANIMATION_GROUPS.map(group => group.id);
@@ -85,7 +86,7 @@ export default function AnimationPanel({ shape, animation, playhead, playing, pr
   const route = data.route;
   const setRoute = (next: DrawRoute | undefined) => update(next ? { ...data, route: next } : { ...data, route: undefined });
   const enableRoute = () => {
-    const created = route ?? createRoute(4);
+    const created = route ?? createRoute(defaultRouteCount(shape.closed));
     update({ ...withDrawKeyframes(data, shape), route: { ...created, enabled: true } });
     onRouteEditing?.(true);
   };
@@ -127,9 +128,11 @@ export default function AnimationPanel({ shape, animation, playhead, playing, pr
             const leg = legs[index];
             const last = index === route.points.length - 1;
             return <li key={point.id} className={`rt-row${routeSelectedId === point.id ? ' sel' : ''}`} onClick={() => onRouteSelect?.(point.id)}>
-              <span className={`rt-badge${last ? ' end' : ''}${point.lift ? ' lift' : ''}`}>{index + 1}</span>
-              <label className="rt-field rt-pos"><span>Position</span>
-                <input type="number" min={0} max={100} step={1} value={Math.round(point.t * 100)} onChange={event => setRoute({ ...route, points: route.points.map(item => item.id === point.id ? { ...item, t: Math.max(0, Math.min(100, Number(event.target.value) || 0)) / 100 } : item) })} aria-label={`Point ${index + 1} position in percent`} /></label>
+              <span className={`rt-badge${last ? ' end' : ''}${point.lift ? ' lift' : ''}`} title="Type a number to change this point's place in the order">
+                <DraftNumber className="rt-badge-input" value={index + 1} min={1} max={route.points.length} integer label={`Point ${index + 1} number`} testId={`route-number-${index + 1}`} onCommit={value => setRoute(moveRoutePointToIndex(route, point.id, value - 1))} />
+              </span>
+              <label className="rt-field rt-pos"><span>Position %</span>
+                <DraftNumber value={point.t * 100} min={0} max={100} integer label={`Point ${index + 1} position in percent`} testId={`route-position-${index + 1}`} onCommit={value => setRoute({ ...route, points: route.points.map(item => item.id === point.id ? { ...item, t: value / 100 } : item) })} /></label>
               {!last && <label className="rt-field rt-speed"><span>Speed</span>
                 <select value={SPEEDS.find(([, weight]) => (weight ?? 1) === (point.weight ?? 1))?.[0] ?? 'Normal'} onChange={event => setRoute(patchRoutePoint(route, point.id, { weight: SPEEDS.find(([name]) => name === event.target.value)?.[1] }))} aria-label={`Speed after point ${index + 1}`}>
                   {SPEEDS.map(([name]) => <option key={name}>{name}</option>)}
@@ -160,7 +163,7 @@ export default function AnimationPanel({ shape, animation, playhead, playing, pr
       </div>
       <ValueControl label="Duration" value={duration} min={500} max={10000} step={100} unit="ms" def={1800} onChange={value => setDuration(value, true)} onCommit={onLiveEnd} testId="animation-duration" />
       <label className="animation-check"><input type="checkbox" checked={data.loop} onChange={event => update({ ...data, loop: event.target.checked })} /> Loop playback</label>
-      <label className="animation-number animation-repeat-count"><span>Repeat count</span><input type="number" min={1} max={9999} step={1} value={data.iterations ?? 1} disabled={data.loop} onChange={event => update({ ...data, iterations: Math.max(1, Math.min(9999, Math.floor(Number(event.target.value) || 1))) })} data-testid="animation-iterations" /></label>
+      <label className="animation-number animation-repeat-count"><span>Repeat count</span><DraftNumber min={1} max={9999} integer value={data.iterations ?? 1} disabled={data.loop} onCommit={value => update({ ...data, iterations: value })} testId="animation-iterations" label="Repeat count" /></label>
       {data.loop && <p className="hint">Turn off looping to play the animation a fixed number of times.</p>}
       <label className="field-label" htmlFor="animation-playhead">Playhead <span>{Math.round(playhead)} ms</span></label>
       <DirectionAwareRange id="animation-playhead" className="vc-slider animation-scrubber" min={0} max={duration} step={10} value={Math.min(playhead, duration)} onValueChange={value => onPlayhead(Number(value))} data-testid="animation-playhead" />
@@ -184,7 +187,7 @@ export default function AnimationPanel({ shape, animation, playhead, playing, pr
               ['x', 'X offset', -1000, 1000, 'px'], ['y', 'Y offset', -1000, 1000, 'px'],
               ['scaleX', 'Scale X', 0.1, 4, '×'], ['scaleY', 'Scale Y', 0.1, 4, '×'],
               ['rotation', 'Rotation', -720, 720, '°'],
-            ] as const).map(([property, label, min, max, unit]) => <label key={property} className="animation-number"><span>{label}</span><input type="number" min={min} max={max} step={property.startsWith('scale') ? 0.05 : 1} value={selectedFrame.values.transform?.[property] ?? 0} onChange={event => setGroupValue('transform', { ...selectedFrame.values.transform!, [property]: Number(event.target.value) })} /></label>)}
+            ] as const).map(([property, label, min, max, unit]) => <label key={property} className="animation-number"><span>{label}</span><DraftNumber min={min} max={max} step={property.startsWith('scale') ? 0.05 : 1} integer={!property.startsWith('scale')} value={selectedFrame.values.transform?.[property] ?? 0} onCommit={value => setGroupValue('transform', { ...selectedFrame.values.transform!, [property]: value })} label={label} /></label>)}
           </div>
         </>}
         {activeGroups.includes('stroke') && selectedFrame.values.stroke && <>

@@ -13,6 +13,8 @@ import { HANDWRITING_STYLES, layoutCells, normalizeHandwriting, recordGlyph } fr
 import { DEFAULT_OUTLINE, normalizeOutline } from '../text/outlineStrokes';
 import { bakeStroke, buildStrokes, duplicateStroke, freezeStrokes, joinStrokes, splitStroke, validatePath, type StrokeSource } from '../text/strokeBuilder';
 import { markersMarkup } from '../text/strokeMarkers';
+import DraftNumber from '../../shared/DraftNumber';
+import { textExtent } from '../text/decorate';
 import { buildSchedule, DEFAULT_TIMELINE, normalizeTimeline } from '../text/strokeTimeline';
 import { buildTextData, drawingStyleOf, typographyOf, type TextBuildInput } from '../text/textContent';
 
@@ -89,7 +91,8 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onLiv
   /** hands drawing over to the artboard's Draw tool (drawings stay on the page) */
   onStartDraw: () => void;
   /** stroke-order numbers (start circle · end square) drawn on the artboard text, or null */
-  onMarkers: (markup: string | null) => void;
+  /** stroke-order numbers for the artboard (+ the handlers that let the numbers be tapped and dragged there) */
+  onMarkers: (markup: string | null, api?: { select: (id: string) => void; reorder: (id: string, targetId: string) => void }) => void;
 }) {
   const saved = selectedShape.text;
   const start = initialDrawing(saved);
@@ -235,8 +238,10 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onLiv
     const markers = draw && showMarkers && strokes.length ? markersMarkup(strokes, selectedStroke) : '';
     return `${body}${markers}`;
   }, [data.content, previewTime, input, draw, showMarkers, strokes, selectedStroke]);
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${data.width}" height="${data.height}" viewBox="0 0 ${data.width} ${data.height}">${data.content}</svg>`;
-  const previewSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${data.width}" height="${data.height}" viewBox="0 0 ${data.width} ${data.height}">${previewContent}</svg>`;
+  const extent = textExtent(data);
+  const svgOpen = `<svg xmlns="http://www.w3.org/2000/svg" width="${extent.w}" height="${extent.h}" viewBox="${extent.x} ${extent.y} ${extent.w} ${extent.h}">`;
+  const svg = `${svgOpen}${data.content}</svg>`;
+  const previewSvg = `${svgOpen}${previewContent}</svg>`;
 
   /* ───────────── live sync: every edit lands on the artboard (one undo step per burst of edits) ───────────── */
   useEffect(() => {
@@ -258,10 +263,15 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onLiv
     }
     return Math.min(1, 880 / data.width, 480 / data.height) || 1;
   }, [textOnBoard, selectedShape.points, data.width, data.height]);
+  const reorderRef = useRef<(id: string, targetId: string) => void>(() => undefined);
+  const markerApi = useMemo(() => ({
+    select: (id: string) => setSelectedStroke(current => current === id ? null : id),
+    reorder: (id: string, targetId: string) => reorderRef.current(id, targetId),
+  }), []);
   // stroke-order numbers (1, 2, 3 … start circle, end square) shown on the artboard text itself
   useEffect(() => {
-    liveRef.current.onMarkers(textOnBoard && draw && showMarkers && strokes.length ? markersMarkup(strokes, selectedStroke, 1.5 / frameScale) : null);
-  }, [textOnBoard, draw, showMarkers, strokes, selectedStroke, frameScale]);
+    liveRef.current.onMarkers(textOnBoard && draw && showMarkers && strokes.length ? markersMarkup(strokes, selectedStroke, 1.5 / frameScale, true) : null, markerApi);
+  }, [textOnBoard, draw, showMarkers, strokes, selectedStroke, frameScale, markerApi]);
 
   /* ───────────── fonts ───────────── */
   const loadBundledFont = async (family: string, options: { italic: boolean; keepWork?: boolean; silent?: boolean }) => {
@@ -351,6 +361,20 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onLiv
     if (from < 0 || to < 0 || to >= ids.length || strokeById(id)?.locked) return;
     [ids[from], ids[to]] = [ids[to], ids[from]];
     setStrokeOrder(ids);
+  };
+  /** Give a stroke a new number: it takes that place in the draw order and the others shift. */
+  const setStrokeNumber = (id: string, number: number) => {
+    const ids = strokes.map(item => item.id);
+    const from = ids.indexOf(id), to = Math.max(0, Math.min(ids.length - 1, Math.round(number) - 1));
+    if (from < 0 || from === to || strokeById(id)?.locked) return;
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    arm();
+    setStrokeOrder(ids);
+    setSelectedStroke(id);
+  };
+  reorderRef.current = (id, targetId) => {
+    const target = strokes.findIndex(item => item.id === targetId);
+    if (target >= 0) setStrokeNumber(id, target + 1);
   };
   /** Replace some strokes by new custom ones, keeping the new ones where the first replaced stroke was. */
   const replaceStrokes = (removeIds: string[], add: TextStrokePath[], anchor: string) => {
@@ -506,6 +530,8 @@ export default function TextSvgPanel({ announce, selectedShape, onAddText, onLiv
         <button type="button" className="icon-btn danger" aria-label={`Delete stroke ${index + 1}`} disabled={locked} onClick={() => removeStroke(path.id)}><Trash2 /></button>
       </div>
       {open && <fieldset className="text-svg-stroke-body" disabled={locked}>
+        <label className="stroke-number-field"><span>Number in draw order</span>
+          <DraftNumber className="generate-select" integer min={1} max={strokes.length} value={index + 1} label={`Stroke ${index + 1} number`} testId={`text-svg-stroke-number-${index}`} onCommit={value => setStrokeNumber(path.id, value)} /></label>
         <input className="generate-select" aria-label={`Stroke ${index + 1} name`} value={path.name} onChange={event => updateStroke(path.id, { name: event.target.value })} />
         <div className="field-row">
           <Switch label="Reverse direction" checked={path.reverse} onChange={reverse => updateStroke(path.id, { reverse })} testId={`text-svg-stroke-reverse-${index}`} />

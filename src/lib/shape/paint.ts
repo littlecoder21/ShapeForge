@@ -35,7 +35,7 @@ export function paintTextSvgParts(shape: ShapeModel, offsetX = 0, offsetY = 0): 
   const c = (bottomLeft.x - origin.x) / text.height, d = (bottomLeft.y - origin.y) / text.height;
   const uid = `sfp-text-${shape.id ?? 'shape'}`;
   const parts = projectSvgParts(paint.project, uid);
-  const mask = `<mask id="${uid}-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="${fmt(text.width)}" height="${fmt(text.height)}" style="mask-type:alpha"><svg x="0" y="0" width="${fmt(text.width)}" height="${fmt(text.height)}" viewBox="0 0 ${fmt(text.width)} ${fmt(text.height)}" preserveAspectRatio="none">${textContentOf(text)}</svg></mask>`;
+  const mask = `<mask id="${uid}-mask" maskUnits="userSpaceOnUse" x="${fmt(-text.width)}" y="${fmt(-text.height)}" width="${fmt(text.width * 3)}" height="${fmt(text.height * 3)}" style="mask-type:alpha"><svg x="0" y="0" width="${fmt(text.width)}" height="${fmt(text.height)}" viewBox="0 0 ${fmt(text.width)} ${fmt(text.height)}" preserveAspectRatio="none" overflow="visible">${textContentOf(text)}</svg></mask>`;
   const transform = `matrix(${fmt(a, 5)} ${fmt(b, 5)} ${fmt(c, 5)} ${fmt(d, 5)} ${fmt(origin.x - offsetX)} ${fmt(origin.y - offsetY)})`;
   const scale = `scale(${fmt(text.width / paint.project.canvas.w, 5)} ${fmt(text.height / paint.project.canvas.h, 5)})`;
   return {

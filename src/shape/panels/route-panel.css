@@ -17,3 +17,8 @@
 .rt-tools { grid-area: tools; display: flex; justify-content: flex-end; gap: 2px; }
 .rt-tools .icon-btn { width: 34px; height: 34px; }
 .rt-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+.rt-badge { position: relative; overflow: hidden; }
+.rt-badge .rt-badge-input { width: 100%; height: 100%; min-width: 0; border: 0; border-radius: inherit; background: transparent; color: inherit; padding: 0; text-align: center; font: inherit; cursor: text; }
+.rt-badge .rt-badge-input:focus { outline: 2px solid #fff; outline-offset: -2px; background: #ffffff22; }
+.animation-number input { text-align: right; }
